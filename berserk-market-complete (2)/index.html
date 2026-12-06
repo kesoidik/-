@@ -118,6 +118,16 @@
                 <button type="button" id="accountLoginLockBtn" class="btn btn-outline">Загрузка…</button>
               </div>
             </div>
+            <div id="rootWebAuthnBox" style="margin:16px 0;padding:14px;border:1px solid var(--border);border-radius:10px;background:rgba(255,255,255,.035);">
+              <strong>Ключ исходного устройства (WebAuthn)</strong>
+              <p id="rootWebAuthnStatus" role="status" aria-live="polite" style="color:var(--text-muted);font-size:.82rem;margin:6px 0 12px;">Проверяем состояние ключа…</p>
+              <p style="color:var(--text-muted);font-size:.78rem;margin:0 0 10px;">Ключ связывает привилегии корневой сессии с этим устройством. Синхронизируемые Passkeys не принимаются. Используйте Windows Hello или отдельный FIDO2-ключ. При запросе браузера подтвердите действие PIN-кодом, отпечатком или другим локальным способом.</p>
+              <div id="rootWebAuthnRegisterControls" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                <input id="rootWebAuthnPassword" type="password" autocomplete="current-password" placeholder="Текущий пароль" style="max-width:210px;padding:9px 11px;background:rgba(255,255,255,.06);border:1px solid var(--border);border-radius:8px;color:var(--text);">
+                <input id="rootWebAuthnTotpCode" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="Код 2FA, если включена" style="max-width:210px;padding:9px 11px;background:rgba(255,255,255,.06);border:1px solid var(--border);border-radius:8px;color:var(--text);">
+                <button type="button" id="rootWebAuthnRegisterBtn" class="btn btn-outline">Зарегистрировать ключ</button>
+              </div>
+            </div>
             <div id="accountTotpBox" style="margin:16px 0;padding:14px;border:1px solid var(--border);border-radius:10px;background:rgba(255,255,255,.035);">
               <strong>Двухфакторная аутентификация (2FA)</strong>
               <p id="accountTotpStatus" role="status" aria-live="polite" style="color:var(--text-muted);font-size:.82rem;margin:6px 0 12px;">Загрузка состояния 2FA…</p>
