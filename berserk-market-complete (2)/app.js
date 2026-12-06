@@ -36,7 +36,7 @@ async function apiRequest(path, options = {}) {
   const headers = { ...(options.body ? { 'Content-Type': 'application/json' } : {}), ...(options.headers || {}) };
   const requestMethod = String(options.method || 'GET').toUpperCase();
   const requestPath = String(path).split('?')[0];
-  const passkeyExemptPaths = ['/api/auth/logout', '/api/auth/passkeys/register-options', '/api/auth/passkeys/register-verify'];
+  const passkeyExemptPaths = ['/api/auth/logout', '/api/auth/passkeys/register-options', '/api/auth/passkeys/register-verify', '/api/auth/passkeys/recover'];
   if (currentUser?.isRootSession && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(requestMethod) && !passkeyExemptPaths.includes(requestPath)) {
     headers['X-BM-Passkey-Proof'] = JSON.stringify(await createRootPasskeyProof(requestPath, requestMethod));
   }
@@ -679,6 +679,7 @@ function setupAccount() {
   });
   document.getElementById('sessionRenewalBtn')?.addEventListener('click', renewCurrentSession);
   document.getElementById('passkeyRegisterBtn')?.addEventListener('click', registerAccountPasskey);
+  document.getElementById('passkeyRecoverBtn')?.addEventListener('click', recoverAccountPasskeys);
 }
 
 function refreshAccountUI() {
@@ -1064,6 +1065,35 @@ async function registerAccountPasskey() {
   }
 }
 
+
+async function recoverAccountPasskeys() {
+  const button = document.getElementById('passkeyRecoverBtn');
+  const status = document.getElementById('passkeySecurityStatus');
+  const password = window.prompt('Для восстановления введите текущий пароль аккаунта:');
+  if (password === null || !password) return;
+  const totpCode = window.prompt('Введите действующий код 2FA или один резервный код. Код будет использован однократно:');
+  if (totpCode === null || !totpCode) return;
+  const confirmed = window.confirm('ВНИМАНИЕ: все зарегистрированные ключи доступа будут удалены, а все остальные сессии завершены. Текущий браузер останется корневым. Продолжить?');
+  if (!confirmed) return;
+  if (button) button.disabled = true;
+  try {
+    const result = await apiRequest('/api/auth/passkeys/recover', {
+      method: 'POST',
+      body: JSON.stringify({ password, totpCode })
+    });
+    if (status) status.textContent = 'Старые ключи удалены. Зарегистрируйте новый ключ Windows Hello / FIDO2.';
+    showToast(result.message || 'Ключи доступа восстановлены. Зарегистрируйте новый ключ.', 'success');
+    await loadPasskeyStatus();
+    await loadSecuritySessions();
+    await loadSecurityEvents();
+  } catch (error) {
+    if (status) status.textContent = error.message || 'Не удалось восстановить ключи доступа.';
+    showToast(error.message || 'Не удалось восстановить ключи доступа.', 'error');
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
 async function loadSecurityEvents() {
   const list = document.getElementById('securityEventsList');
   const status = document.getElementById('securityEventsStatus');
@@ -1074,7 +1104,7 @@ async function loadSecurityEvents() {
   try {
     const data = await apiRequest('/api/auth/security-events');
     const events = Array.isArray(data.events) ? data.events : [];
-    const labels = { account_registered: 'Аккаунт создан', login_succeeded: 'Успешный вход', login_succeeded_2fa: 'Успешный вход с 2FA', login_failed: 'Неудачная попытка входа', logout: 'Выход из аккаунта', session_revoked: 'Сессия завершена', passkey_registered: 'Зарегистрирован ключ доступа', root_action_passkey_verified: 'Подтверждено действие корневой сессии', root_action_passkey_failed: 'Неудачная проверка ключа доступа' };
+    const labels = { account_registered: 'Аккаунт создан', login_succeeded: 'Успешный вход', login_succeeded_2fa: 'Успешный вход с 2FA', login_failed: 'Неудачная попытка входа', logout: 'Выход из аккаунта', session_revoked: 'Сессия завершена', passkey_registered: 'Зарегистрирован ключ доступа', passkeys_recovered: 'Ключи доступа восстановлены', root_action_passkey_verified: 'Подтверждено действие корневой сессии', root_action_passkey_failed: 'Неудачная проверка ключа доступа' };
     if (status) status.textContent = events.length ? 'Последние события безопасности: ' + events.length : 'Событий пока нет.';
     list.innerHTML = events.length ? events.map(event => {
       const label = labels[event.type] || 'Событие безопасности';
