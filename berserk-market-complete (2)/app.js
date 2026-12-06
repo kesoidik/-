@@ -665,6 +665,7 @@ function setupAccount() {
   document.getElementById('accountLogoutBtn')?.addEventListener('click', logout);
   document.getElementById('securityRefreshBtn')?.addEventListener('click', loadSecuritySessions);
   document.getElementById('securityEventsRefreshBtn')?.addEventListener('click', loadSecurityEvents);
+  document.getElementById('securityNotificationsReadBtn')?.addEventListener('click', markSecurityNotificationsRead);
   document.getElementById('securityRevokeOthersBtn')?.addEventListener('click', revokeOtherSecuritySessions);
   document.getElementById('securitySessionsList')?.addEventListener('click', handleSecuritySessionListClick);
   document.getElementById('accountLoginLockBtn')?.addEventListener('click', toggleAccountLoginLock);
@@ -706,6 +707,7 @@ function refreshAccountUI() {
   if (currentUser) {
     loadSecuritySessions();
     loadSecurityEvents();
+    loadSecurityNotifications();
     loadAccountLoginLock();
     loadSessionRenewalStatus();
     loadTotpStatus();
@@ -721,6 +723,12 @@ function refreshAccountUI() {
     const eventsStatus = document.getElementById('securityEventsStatus');
     if (eventsList) eventsList.innerHTML = '';
     if (eventsStatus) eventsStatus.textContent = 'Войдите в аккаунт, чтобы просматривать историю безопасности.';
+    const notificationList = document.getElementById('securityNotificationsList');
+    const notificationStatus = document.getElementById('securityNotificationsStatus');
+    const notificationBadge = document.getElementById('securityNotificationsBadge');
+    if (notificationList) notificationList.innerHTML = '';
+    if (notificationStatus) notificationStatus.textContent = 'Войдите в аккаунт, чтобы получать предупреждения.';
+    if (notificationBadge) notificationBadge.style.display = 'none';
     const passkeyPanel = document.getElementById('passkeySecurityPanel');
     if (passkeyPanel) passkeyPanel.style.display = 'none';
   }
@@ -1131,6 +1139,46 @@ async function recoverAccountPasskeys() {
   }
 }
 
+async function loadSecurityNotifications() {
+  const list = document.getElementById('securityNotificationsList');
+  const status = document.getElementById('securityNotificationsStatus');
+  const readButton = document.getElementById('securityNotificationsReadBtn');
+  const badge = document.getElementById('securityNotificationsBadge');
+  if (!list || !currentUser) return;
+  try {
+    const data = await apiRequest('/api/auth/security-notifications');
+    const notifications = Array.isArray(data.notifications) ? data.notifications : [];
+    const unread = Number(data.unreadCount || 0);
+    if (status) status.textContent = unread ? 'Непрочитанных предупреждений: ' + unread : 'Новых предупреждений нет.';
+    if (badge) { badge.textContent = unread ? String(unread) : ''; badge.style.display = unread ? 'inline-flex' : 'none'; }
+    if (readButton) readButton.style.display = unread ? '' : 'none';
+    list.innerHTML = notifications.length ? notifications.map(item => {
+      const details = item.details || {};
+      const reasons = [];
+      if (details.newDevice) reasons.push('новый браузер');
+      if (details.newNetwork) reasons.push('новая сеть / IP');
+      const date = escapeHtml(formatSecurityDate(item.createdAt));
+      const title = escapeHtml(item.title || 'Предупреждение безопасности');
+      const message = escapeHtml(item.message || '');
+      const context = reasons.length ? '<div style="font-size:.76rem;color:var(--text-muted);margin-top:5px;">Причина: ' + escapeHtml(reasons.join(', ')) + '</div>' : '';
+      const state = item.readAt ? '' : '<span style="font-size:.7rem;color:#f5d9a0;margin-left:8px;">НОВОЕ</span>';
+      return '<article style="padding:11px 12px;border:1px solid var(--border, rgba(255,255,255,.1));border-radius:9px;' + (item.readAt ? 'opacity:.72;' : '') + '"><strong>' + title + state + '</strong><div style="font-size:.82rem;margin-top:5px;">' + message + '</div>' + context + '<div style="font-size:.74rem;color:var(--text-muted);margin-top:6px;">' + date + '</div></article>';
+    }).join('') : '<p class="empty-state">Предупреждений безопасности пока нет.</p>';
+  } catch (error) {
+    if (status) status.textContent = error.message || 'Не удалось загрузить предупреждения.';
+    list.innerHTML = '<p class="empty-state">Не удалось загрузить предупреждения безопасности.</p>';
+  }
+}
+async function markSecurityNotificationsRead() {
+  const button = document.getElementById('securityNotificationsReadBtn');
+  if (button) button.disabled = true;
+  try {
+    await apiRequest('/api/auth/security-notifications/read-all', { method: 'POST' });
+    await loadSecurityNotifications();
+  } catch (error) { showToast(error.message || 'Не удалось отметить предупреждения прочитанными.', 'error'); }
+  finally { if (button) button.disabled = false; }
+}
+
 async function loadSecurityEvents() {
   const list = document.getElementById('securityEventsList');
   const status = document.getElementById('securityEventsStatus');
@@ -1141,7 +1189,7 @@ async function loadSecurityEvents() {
   try {
     const data = await apiRequest('/api/auth/security-events');
     const events = Array.isArray(data.events) ? data.events : [];
-    const labels = { passkey_revoked: 'Ключ доступа удалён', account_registered: 'Аккаунт создан', login_succeeded: 'Успешный вход', login_succeeded_2fa: 'Успешный вход с 2FA', login_failed: 'Неудачная попытка входа', logout: 'Выход из аккаунта', session_revoked: 'Сессия завершена', passkey_registered: 'Зарегистрирован ключ доступа', passkeys_recovered: 'Ключи доступа восстановлены', root_action_passkey_verified: 'Подтверждено действие корневой сессии', root_action_passkey_failed: 'Неудачная проверка ключа доступа' };
+    const labels = { suspicious_login: 'Подозрительный вход', login_failed_2fa: 'Неудачная проверка 2FA', login_blocked: 'Новый вход заблокирован', passkey_revoked: 'Ключ доступа удалён', account_registered: 'Аккаунт создан', login_succeeded: 'Успешный вход', login_succeeded_2fa: 'Успешный вход с 2FA', login_failed: 'Неудачная попытка входа', logout: 'Выход из аккаунта', session_revoked: 'Сессия завершена', passkey_registered: 'Зарегистрирован ключ доступа', passkeys_recovered: 'Ключи доступа восстановлены', root_action_passkey_verified: 'Подтверждено действие корневой сессии', root_action_passkey_failed: 'Неудачная проверка ключа доступа' };
     if (status) status.textContent = events.length ? 'Последние события безопасности: ' + events.length : 'Событий пока нет.';
     list.innerHTML = events.length ? events.map(event => {
       const label = labels[event.type] || 'Событие безопасности';
