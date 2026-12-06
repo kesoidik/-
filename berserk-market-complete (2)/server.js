@@ -864,6 +864,19 @@ async function routeApi(req, res, url) {
     return sendJson(res, 200, { ok: true, loginLocked: body.enabled });
   }
 // BERSERK_SESSION_MANAGEMENT_V1: authenticated device/session management.
+  if (pathname === '/api/auth/security-events' && method === 'GET') {
+    requireAuth(user);
+    const events = db.prepare('SELECT id,event_type,details,ip_hash,user_agent,created_at FROM security_events WHERE user_id=? ORDER BY created_at DESC LIMIT 50')
+      .all(user.id).map(event => ({
+        id: event.id,
+        type: event.event_type,
+        details: (() => { try { return JSON.parse(event.details); } catch { return {}; } })(),
+        ipFingerprint: event.ip_hash ? event.ip_hash.slice(0, 12) : '',
+        userAgent: event.user_agent,
+        createdAt: event.created_at
+      }));
+    return sendJson(res, 200, { events });
+  }
   if (pathname === '/api/auth/sessions' && method === 'GET') {
     requireAuth(user);
     const now = Date.now();
