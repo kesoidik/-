@@ -132,13 +132,28 @@ const userColumnDefinitions = [
   ['totp_pending_expires_at', 'INTEGER'],
   ['totp_enabled', 'INTEGER NOT NULL DEFAULT 0'],
   ['totp_last_counter', 'INTEGER NOT NULL DEFAULT -1'],
-  ['root_session_id', 'TEXT']
+  ['root_session_id', 'TEXT'],
+  ['root_client_hash', 'TEXT']
 ];
 for (const [columnName, definition] of userColumnDefinitions) {
   if (!userColumnNames.has(columnName)) {
     db.exec('ALTER TABLE users ADD COLUMN ' + columnName + ' ' + definition);
   }
 }
+
+// BERSERK_ROOT_CLIENT_BINDING_V1: preserve the first known browser connection for legacy root sessions.
+// A session token copied without its original bm_client marker must never inherit root-session exemptions.
+db.prepare(`
+  UPDATE users
+  SET root_client_hash = (
+    SELECT sc.client_hash
+    FROM session_clients sc
+    WHERE sc.user_id = users.id AND sc.session_id = users.root_session_id
+    ORDER BY sc.created_at ASC, sc.id ASC
+    LIMIT 1
+  )
+  WHERE root_session_id IS NOT NULL AND (root_client_hash IS NULL OR root_client_hash = '')
+`).run();
 
 db.exec(`
   CREATE TABLE IF NOT EXISTS totp_recovery_codes (
@@ -455,7 +470,7 @@ function getUser(req) {
   const token = cookieValue(req, 'bm_session');
   if (!token) return null;
   const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
-  const row = db.prepare(`SELECT u.id, u.email, u.role, u.root_session_id, s.id AS session_id, s.created_at AS session_created_at FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>? AND s.revoked_at IS NULL`).get(tokenHash, Date.now());
+  const row = db.prepare(`SELECT u.id, u.email, u.role, u.root_session_id, u.root_client_hash, s.id AS session_id, s.created_at AS session_created_at FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>? AND s.revoked_at IS NULL`).get(tokenHash, Date.now());
   if (!row) return null;
   // Only the configured owner email can retain the administrator role.
   // Matching email alone must never silently elevate an existing customer account.
@@ -480,7 +495,7 @@ function requireAdmin(user) {
 // Client-provided timestamps and 2FA state never shorten these waiting periods.
 function requireSessionAge(user, minimumAgeMs, message) {
   requireAuth(user);
-  if (user.root_session_id && user.session_id === user.root_session_id) return;
+  if (user.root_session_id && user.session_id === user.root_session_id && user.root_client_hash && user.client_hash === user.root_client_hash) return;
   const createdAt = Number(user.session_created_at);
   if (!Number.isFinite(createdAt) || createdAt <= 0) {
     throw Object.assign(new Error('Не удалось проверить возраст сессии. Повторите вход.'), { status: 403 });
@@ -696,6 +711,7 @@ async function routeApi(req, res, url) {
         .run(details.id, user.session_id, user.id, browserClientHash, details.deviceName, details.userAgent, details.ipAddress, browserNow, browserNow);
     }
     req.bmClientHash = browserClientHash;
+    user.client_hash = browserClientHash;
   }
 
   if (method !== 'GET' && req.headers.origin) {
@@ -931,10 +947,15 @@ async function routeApi(req, res, url) {
       const details = sessionDetails(req);
       db.prepare('INSERT INTO sessions(id,token_hash,user_id,expires_at,created_at,device_name,user_agent,ip_address,last_seen_at) VALUES(?,?,?,?,?,?,?,?,?)')
         .run(details.id, tokenHash, Number(result.lastInsertRowid), expiresAt, Date.now(), details.deviceName, details.userAgent, details.ipAddress, Date.now());
-      db.prepare('UPDATE users SET root_session_id=? WHERE id=? AND root_session_id IS NULL').run(details.id, Number(result.lastInsertRowid));
+      const browserClientToken = crypto.randomBytes(32).toString('base64url');
+      const browserClientHash = hashToken(browserClientToken);
+      db.prepare('UPDATE users SET root_session_id=?, root_client_hash=? WHERE id=? AND root_session_id IS NULL')
+        .run(details.id, browserClientHash, Number(result.lastInsertRowid));
       const created = db.prepare('SELECT id,email,role FROM users WHERE id=?').get(Number(result.lastInsertRowid));
       linkGuestOrdersToUser(req, created.id);
-      return sendJson(res, 201, { user: publicUser(created) }, { 'Set-Cookie': sessionCookie(token, SESSION_DAYS * 86400) });
+      return sendJson(res, 201, { user: publicUser(created) }, {
+        'Set-Cookie': [sessionCookie(token, SESSION_DAYS * 86400), browserClientCookie(browserClientToken)]
+      });
     } catch (e) {
       if (String(e.message).includes('UNIQUE')) return sendJson(res, 409, { error: 'Аккаунт с таким email уже существует' });
       throw e;
