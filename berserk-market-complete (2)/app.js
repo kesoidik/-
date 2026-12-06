@@ -1196,6 +1196,12 @@ function renderSecuritySessions(data) {
     const currentTag = session.current
       ? '<span style="display:inline-block;color:var(--success, #35c98a);font-size:.78rem;font-weight:600;margin-top:5px;">Текущая сессия</span>'
       : '';
+    const rootTag = session.root
+      ? '<span style="display:inline-block;color:#f5d9a0;font-size:.76rem;font-weight:600;margin:5px 0 0 8px;">Корневая сессия</span>'
+      : '';
+    const expires = session.expiresAt
+      ? '<div style="color:var(--text-muted);font-size:.76rem;margin-top:5px;">Истекает: ' + escapeHtml(formatSecurityDate(session.expiresAt)) + '</div>'
+      : '';
     const clients = Array.isArray(session.clients) ? session.clients : [];
     const clientsMarkup = clients.length
       ? '<div style="display:grid;gap:9px;margin-top:12px;">' + clients.map(client => {
@@ -1228,8 +1234,8 @@ function renderSecuritySessions(data) {
           '" style="white-space:nowrap;margin-top:8px;">Завершить сессию</button>' : '');
     return '<article style="padding:14px;border:1px solid var(--border, rgba(255,255,255,.12));border-radius:12px;background:rgba(255,255,255,.025);">' +
       '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap;">' +
-      '<div style="font-weight:600;">Сессия · вход ' + created + '</div>' + currentTag + '</div>' +
-      clientsMarkup +
+      '<div><div style="font-weight:600;">Сессия · вход ' + created + '</div>' + currentTag + rootTag + '</div></div>' +
+      expires + clientsMarkup +
       '</article>';
   }).join('');
 }
