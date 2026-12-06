@@ -2060,7 +2060,7 @@ async function routeApi(req, res, url) {
     saveOrder(order, user?.id || null, guestHash);
     return sendJson(res, 201, { order: { ...order, buyerEmail: user?.email || '' }, tonAddress: getTonAddress(), contactLinks: getContactLinks() }, orderHeaders);
   }
-  const orderMatch = pathname.match(/^\/api\/orders\/([A-Z0-9-]+)(?:\/(check-payment|fulfill|complete))?$/i);
+  const orderMatch = pathname.match(/^\/api\/orders\/([A-Z0-9-]+)(?:\/(check-payment|fulfill|complete|history))?$/i);
   if (orderMatch) {
     const orderId = orderMatch[1];
     const action = orderMatch[2] || '';
@@ -2109,7 +2109,7 @@ async function routeApi(req, res, url) {
       if (body.status === 'usdt_sent') {
         requireAdmin(user);
         if (order.status !== 'paid') return sendJson(res, 409, { error: 'Нельзя выдать токен до подтверждения оплаты' });
-        const fulfilledOrder = transitionOrder(order, 'paid', 'usdt_sent', 'fulfilledAt');
+        const fulfilledOrder = transitionOrder(order, 'paid', 'usdt_sent', 'fulfilledAt', user.id, 'admin');
         if (!fulfilledOrder) return sendJson(res, 409, { error: 'Статус заказа уже изменился' });
         return sendJson(res, 200, { order: fulfilledOrder });
       }
