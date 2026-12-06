@@ -823,11 +823,13 @@ async function routeApi(req, res, url) {
 
   if (pathname === '/api/auth/passkeys/register-options' && method === 'POST') {
     requireAuth(user);
+    if (!user.root_session_id || user.root_session_id !== user.session_id) return sendJson(res, 403, { error: 'Добавлять ключи доступа можно только из исходной корневой сессии.' });
     checkRateLimit(req, 'passkey-register', 5);
     const body = await readBody(req, 12_000);
     const account = db.prepare('SELECT email,password_hash,totp_enabled FROM users WHERE id=?').get(user.id);
     if (!account || !verifyPassword(String(body.password || ''), account.password_hash)) return sendJson(res, 401, { error: 'Введите правильный текущий пароль.' });
-    if (Number(account.totp_enabled) === 1 && !consumeTotpOrRecoveryCode(user.id, body.totpCode)) return sendJson(res, 401, { error: 'Введите действующий код 2FA или резервный код.' });
+    if (Number(account.totp_enabled) !== 1) return sendJson(res, 403, { error: 'Перед регистрацией ключа доступа включите двухфакторную аутентификацию.' });
+    if (!consumeTotpOrRecoveryCode(user.id, body.totpCode)) return sendJson(res, 401, { error: 'Введите действующий код 2FA или резервный код.' });
     const existing = db.prepare('SELECT credential_id,transports FROM passkeys WHERE user_id=?').all(user.id);
     const options = await generateRegistrationOptions({
       rpName: 'Berserk Market', rpID: WEBAUTHN_RP_ID,
@@ -847,6 +849,7 @@ async function routeApi(req, res, url) {
 
   if (pathname === '/api/auth/passkeys/register-verify' && method === 'POST') {
     requireAuth(user);
+    if (!user.root_session_id || user.root_session_id !== user.session_id) return sendJson(res, 403, { error: 'Завершить регистрацию ключа можно только из исходной корневой сессии.' });
     const body = await readBody(req, 32_000);
     const pending = db.prepare("SELECT * FROM webauthn_challenges WHERE request_id=? AND user_id=? AND session_id=? AND purpose='register'").get(String(body.requestId || ''), user.id, user.session_id);
     if (!pending || Number(pending.expires_at) <= Date.now()) return sendJson(res, 401, { error: 'Запрос регистрации ключа истёк. Начните заново.' });
