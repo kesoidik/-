@@ -157,6 +157,16 @@ db.exec(`
     created_at INTEGER NOT NULL
   );
   CREATE INDEX IF NOT EXISTS idx_auth_challenges_expiry ON auth_challenges(expires_at);
+  CREATE TABLE IF NOT EXISTS security_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    event_type TEXT NOT NULL,
+    details TEXT NOT NULL DEFAULT '{}',
+    ip_hash TEXT NOT NULL DEFAULT '',
+    user_agent TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_security_events_user_created ON security_events(user_id, created_at DESC);
 `);
 db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_backup_email_unique ON users(LOWER(backup_email)) WHERE backup_email IS NOT NULL AND backup_email <> ''");
 
@@ -418,6 +428,15 @@ function guestCookie(token, maxAge = 365 * 86400) {
 }
 function hashToken(token) {
   return crypto.createHash('sha256').update(String(token)).digest('hex');
+}function logSecurityEvent(req, userId, eventType, details = {}) {
+  try {
+    const ip = String(req.socket?.remoteAddress || '').slice(0, 128);
+    const ipHash = ip ? hashToken(ip) : '';
+    const userAgent = String(req.headers['user-agent'] || '').slice(0, 256);
+    const safeDetails = JSON.stringify(details).slice(0, 2000);
+    db.prepare('INSERT INTO security_events(user_id,event_type,details,ip_hash,user_agent,created_at) VALUES(?,?,?,?,?,?)')
+      .run(Number.isSafeInteger(Number(userId)) && Number(userId) > 0 ? Number(userId) : null, String(eventType).slice(0, 64), safeDetails, ipHash, userAgent, Date.now());
+  } catch (error) { console.error('security event logging failed:', error.message); }
 }
 function guestTokenHash(req) {
   const token = cookieValue(req, 'bm_guest');
@@ -934,6 +953,7 @@ async function routeApi(req, res, url) {
       db.prepare('UPDATE users SET root_session_id=? WHERE id=? AND root_session_id IS NULL').run(details.id, Number(result.lastInsertRowid));
       const created = db.prepare('SELECT id,email,role FROM users WHERE id=?').get(Number(result.lastInsertRowid));
       linkGuestOrdersToUser(req, created.id);
+      logSecurityEvent(req, created.id, 'account_registered');
       return sendJson(res, 201, { user: publicUser(created) }, { 'Set-Cookie': sessionCookie(token, SESSION_DAYS * 86400) });
     } catch (e) {
       if (String(e.message).includes('UNIQUE')) return sendJson(res, 409, { error: 'Аккаунт с таким email уже существует' });
@@ -946,7 +966,7 @@ async function routeApi(req, res, url) {
     const email = String(body.email || '').trim().toLowerCase();
     const password = String(body.password || '');
     const row = db.prepare('SELECT id,email,password_hash,role,login_locked,totp_enabled FROM users WHERE email=?').get(email);
-    if (!row || !verifyPassword(password, row.password_hash)) return sendJson(res, 401, { error: 'Неверный email или пароль' });
+    if (!row || !verifyPassword(password, row.password_hash)) { logSecurityEvent(req, row?.id || null, 'login_failed'); return sendJson(res, 401, { error: 'Неверный email или пароль' }); }
     if (Number(row.login_locked) === 1) return sendJson(res, 403, { error: 'Новые входы в этот аккаунт запрещены. Используйте уже открытую сессию, чтобы изменить настройку.' });
     if (Number(row.totp_enabled) === 1) {
       db.prepare('DELETE FROM auth_challenges WHERE expires_at<=?').run(Date.now());
@@ -964,6 +984,7 @@ async function routeApi(req, res, url) {
     db.prepare('INSERT INTO sessions(id,token_hash,user_id,expires_at,created_at,device_name,user_agent,ip_address,last_seen_at) VALUES(?,?,?,?,?,?,?,?,?)')
       .run(details.id, tokenHash, row.id, expiresAt, Date.now(), details.deviceName, details.userAgent, details.ipAddress, Date.now());
     linkGuestOrdersToUser(req, row.id);
+    logSecurityEvent(req, row.id, 'login_succeeded');
     return sendJson(res, 200, { user: publicUser({ ...row, role }) }, { 'Set-Cookie': sessionCookie(token, SESSION_DAYS * 86400) });
   }
   if (pathname === '/api/auth/login/2fa' && method === 'POST') {
@@ -1003,6 +1024,7 @@ async function routeApi(req, res, url) {
     db.prepare('INSERT INTO sessions(id,token_hash,user_id,expires_at,created_at,device_name,user_agent,ip_address,last_seen_at) VALUES(?,?,?,?,?,?,?,?,?)')
       .run(details.id, hashToken(token), account.id, expiresAt, Date.now(), details.deviceName, details.userAgent, details.ipAddress, Date.now());
     linkGuestOrdersToUser(req, account.id);
+    logSecurityEvent(req, account.id, 'login_succeeded_2fa');
     return sendJson(res, 200, { user: publicUser({ ...account, role }) }, { 'Set-Cookie': sessionCookie(token, SESSION_DAYS * 86400) });
   }
   if (pathname === '/api/auth/logout' && method === 'POST') {
