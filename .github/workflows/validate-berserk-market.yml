@@ -47,6 +47,8 @@ jobs:
               test "$status" = "401"
               status=$(curl --silent --output /dev/null --write-out '%{http_code}' --request PUT --header 'Content-Type: application/json' --data '{}' http://127.0.0.1:3000/api/auth/profile)
               test "$status" = "401"
+              status=$(curl --silent --output /dev/null --write-out '%{http_code}' http://127.0.0.1:3000/api/auth/export)
+              test "$status" = "401"
               status=$(curl --silent --output /dev/null --write-out '%{http_code}' --request POST --header 'Content-Type: application/json' --data '{}' http://127.0.0.1:3000/api/auth/email-change)
               test "$status" = "401"
               status=$(curl --silent --output /dev/null --write-out '%{http_code}' 'http://127.0.0.1:3000/api/auth/email/verify?token=invalid')
@@ -72,6 +74,8 @@ jobs:
               curl --fail --silent --show-error --cookie /tmp/profile-second.cookies http://127.0.0.1:3000/api/auth/profile > /tmp/profile-read.json
               grep -q '"displayName":"CI Profile"' /tmp/profile-read.json
               grep -q '"bio":"Profile persistence test"' /tmp/profile-read.json
+              curl --fail --silent --show-error --cookie /tmp/profile-second.cookies http://127.0.0.1:3000/api/auth/export > /tmp/account-export.json
+              node -e "const fs=require('node:fs');const d=JSON.parse(fs.readFileSync('/tmp/account-export.json','utf8'));if(d.format!=='berserk-market-account-export'||d.version!==1||d.account.email!=='$test_email'||!Array.isArray(d.orders)||!Array.isArray(d.securityEvents)||!Array.isArray(d.sessions))process.exit(1);const raw=JSON.stringify(d);for(const secret of ['password_hash','totp_secret_enc','token_hash','public_key','client_hash'])if(raw.includes(secret))process.exit(2)"
               verify_token="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
               node -e "const fs=require('node:fs');const crypto=require('node:crypto');const {DatabaseSync}=require('node:sqlite');const user=JSON.parse(fs.readFileSync('/tmp/profile-register.json','utf8')).user;const db=new DatabaseSync('data/berserk-market.sqlite');db.prepare('INSERT INTO pending_email_changes(user_id,purpose,target_email,token_hash,expires_at,created_at) VALUES(?,?,?,?,?,?)').run(user.id,'primary','verified-profile-test@example.test',crypto.createHash('sha256').update('AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA').digest('hex'),Date.now()+60000,Date.now());db.close()" 
               preview_status=$(curl --silent --output /tmp/email-preview.html --write-out '%{http_code}' "http://127.0.0.1:3000/api/auth/email/verify?token=$verify_token")
