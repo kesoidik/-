@@ -30,11 +30,20 @@ jobs:
       - name: Smoke-test server startup
         working-directory: berserk-market-complete (2)
         run: |
+          export OWNER_EMAIL="owner-ci-${GITHUB_RUN_ID}@example.test"
+          export OWNER_PASSWORD="Owner-ci-password-123!"
           node server.js > /tmp/berserk-market-server.log 2>&1 &
           server_pid=$!
           trap 'kill "$server_pid" 2>/dev/null || true' EXIT
           for attempt in $(seq 1 30); do
             if curl --fail --silent http://127.0.0.1:3000/api/health; then
+              curl --fail --silent --show-error --cookie-jar /tmp/owner.cookies --header 'Content-Type: application/json' --data "{\\"email\\":\\"$OWNER_EMAIL\\",\\"password\\":\\"$OWNER_PASSWORD\\"}" http://127.0.0.1:3000/api/auth/login > /tmp/owner-login.json
+              curl --fail --silent --show-error --cookie /tmp/owner.cookies http://127.0.0.1:3000/api/admin/users > /tmp/admin-users-owner.json
+              owner_id=$(node -e "const fs=require('node:fs');const d=JSON.parse(fs.readFileSync('/tmp/owner-login.json','utf8'));process.stdout.write(String(d.user.id))")
+              node -e "const fs=require('node:fs');const d=JSON.parse(fs.readFileSync('/tmp/admin-users-owner.json','utf8'));const owner=d.users.find(u=>u.id===Number('$owner_id'));if(!owner||owner.role!=='admin'||!owner.protectedOwner)process.exit(1)"
+              owner_protect_status=$(curl --silent --output /tmp/owner-protect.json --write-out '%{http_code}' --cookie /tmp/owner.cookies --header 'Content-Type: application/json' --request PATCH --data '{"loginLocked":true}' "http://127.0.0.1:3000/api/admin/users/$owner_id")
+              test "$owner_protect_status" = "403"
+              node -e "const fs=require('node:fs');const {DatabaseSync}=require('node:sqlite');const db=new DatabaseSync('data/berserk-market.sqlite');const ownerId=Number(db.prepare('SELECT value FROM settings WHERE key=?').get('ownerUserId').value);const admins=db.prepare(\\"SELECT id FROM users WHERE role='admin'\\").all();db.close();if(ownerId!==Number('$owner_id')||admins.length!==1||admins[0].id!==ownerId)process.exit(1)"
               status=$(curl --silent --output /dev/null --write-out '%{http_code}' http://127.0.0.1:3000/api/auth/passkeys/status)
               test "$status" = "401"
               status=$(curl --silent --output /dev/null --write-out '%{http_code}' --request POST --header 'Content-Type: application/json' --data '{}' http://127.0.0.1:3000/api/auth/passkeys/recover)
@@ -115,6 +124,18 @@ jobs:
               grep -q '"user"' /tmp/password-reset-login.json
               reuse_status=$(curl --silent --output /dev/null --write-out '%{http_code}' --request POST --header 'Content-Type: application/x-www-form-urlencoded' --data-urlencode "token=$recovery_token" --data-urlencode "password=$recovery_password" --data-urlencode "passwordConfirm=$recovery_password" http://127.0.0.1:3000/api/auth/password-reset)
               test "$reuse_status" = "410"
+              # Admin access must be denied to ordinary customer sessions.
+              customer_admin_status=$(curl --silent --output /dev/null --write-out '%{http_code}' --cookie /tmp/profile-recovered.cookies http://127.0.0.1:3000/api/admin/users)
+              test "$customer_admin_status" = "403"
+              # Owner can manage customer login locks; each change must be audited.
+              customer_id=$(node -e "const fs=require('node:fs');const d=JSON.parse(fs.readFileSync('/tmp/profile-register.json','utf8'));process.stdout.write(String(d.user.id))")
+              lock_status=$(curl --silent --output /tmp/admin-lock.json --write-out '%{http_code}' --cookie /tmp/owner.cookies --header 'Content-Type: application/json' --request PATCH --data '{"loginLocked":true}' "http://127.0.0.1:3000/api/admin/users/$customer_id")
+              test "$lock_status" = "200"
+              grep -q '"loginLocked":true' /tmp/admin-lock.json
+              unlock_status=$(curl --silent --output /dev/null --write-out '%{http_code}' --cookie /tmp/owner.cookies --header 'Content-Type: application/json' --request PATCH --data '{"loginLocked":false}' "http://127.0.0.1:3000/api/admin/users/$customer_id")
+              test "$unlock_status" = "200"
+              curl --fail --silent --show-error --cookie /tmp/owner.cookies http://127.0.0.1:3000/api/admin/audit > /tmp/admin-audit.json
+              grep -q 'user_login_lock_updated' /tmp/admin-audit.json
               exit 0
             fi
             sleep 1
