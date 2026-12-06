@@ -1643,7 +1643,29 @@ async function routeApi(req, res, url) {
       created.session_id = details.id;
       linkGuestOrdersToUser(req, created.id);
       logSecurityEvent(req, created.id, 'account_registered');
-      return sendJson(res, 201, { user: publicUser(created) }, { 'Set-Cookie': sessionCookie(token, SESSION_DAYS * 86400) });
+      let emailVerificationSent = false;
+      const verificationBaseUrl = validAppBaseUrl();
+      if (verificationBaseUrl && mailConfigAvailable()) {
+        const verificationToken = crypto.randomBytes(32).toString('base64url');
+        const verificationHash = hashToken(verificationToken);
+        const verificationNow = Date.now();
+        db.prepare('INSERT INTO pending_email_changes(user_id,purpose,target_email,token_hash,expires_at,created_at) VALUES(?,?,?,?,?,?) ON CONFLICT(user_id,purpose) DO UPDATE SET target_email=excluded.target_email,token_hash=excluded.token_hash,expires_at=excluded.expires_at,created_at=excluded.created_at')
+          .run(created.id, 'primary', email, verificationHash, verificationNow + 30 * 60_000, verificationNow);
+        const verificationUrl = new URL('/api/auth/email/verify', verificationBaseUrl);
+        verificationUrl.searchParams.set('token', verificationToken);
+        try {
+          await sendTransactionalEmail({
+            to: email,
+            subject: 'Подтвердите email — Berserk Market',
+            text: ['Добро пожаловать в Berserk Market!', '', 'Подтвердите адрес электронной почты, открыв ссылку:', verificationUrl.toString(), '', 'Ссылка действует 30 минут и используется один раз.'].join('\\n')
+          });
+          emailVerificationSent = true;
+        } catch (error) {
+          db.prepare('DELETE FROM pending_email_changes WHERE user_id=? AND purpose=? AND token_hash=?').run(created.id, 'primary', verificationHash);
+          console.error('registration email verification delivery failed:', error.code || error.message);
+        }
+      }
+      return sendJson(res, 201, { user: publicUser(created), emailVerificationSent }, { 'Set-Cookie': sessionCookie(token, SESSION_DAYS * 86400) });
     } catch (e) {
       if (String(e.message).includes('UNIQUE')) return sendJson(res, 409, { error: 'Аккаунт с таким email уже существует' });
       throw e;
