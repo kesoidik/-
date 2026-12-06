@@ -680,6 +680,10 @@ function setupAccount() {
   document.getElementById('sessionRenewalBtn')?.addEventListener('click', renewCurrentSession);
   document.getElementById('passkeyRegisterBtn')?.addEventListener('click', registerAccountPasskey);
   document.getElementById('passkeyRecoverBtn')?.addEventListener('click', recoverAccountPasskeys);
+  document.getElementById('passkeyList')?.addEventListener('click', event => {
+    const button = event.target.closest('button[data-passkey-revoke]');
+    if (button) revokeAccountPasskey(button.getAttribute('data-passkey-revoke'), button);
+  });
 }
 
 function refreshAccountUI() {
@@ -1014,17 +1018,52 @@ async function loadPasskeyStatus() {
   const panel = document.getElementById('passkeySecurityPanel');
   const status = document.getElementById('passkeySecurityStatus');
   const button = document.getElementById('passkeyRegisterBtn');
+  const list = document.getElementById('passkeyList');
   if (!panel || !currentUser) return;
   panel.style.display = currentUser.isRootSession ? 'block' : 'none';
   if (!currentUser.isRootSession) return;
   try {
     const data = await apiRequest('/api/auth/passkeys/status');
+    const passkeys = Array.isArray(data.passkeys) ? data.passkeys : [];
     if (status) status.textContent = data.count
-      ? 'Зарегистрировано ключей доступа: ' + data.count + '. Подтверждение требуется для каждого изменяющего действия корневой сессии.'
+      ? 'Зарегистрировано ключей доступа: ' + data.count + '. Для каждого изменяющего действия требуется подтверждение.'
       : 'Ключ доступа ещё не зарегистрирован. До регистрации изменяющие действия корневой сессии будут заблокированы.';
     if (button) button.textContent = data.count ? 'Добавить ещё один ключ доступа' : 'Зарегистрировать Windows Hello / FIDO2';
+    if (list) list.innerHTML = passkeys.length ? passkeys.map(item => {
+      const transports = Array.isArray(item.transports) && item.transports.length ? item.transports.join(', ') : 'не указан';
+      const deviceType = item.deviceType === 'multiDevice' ? 'Синхронизируемый ключ' : 'Ключ одного устройства';
+      const backup = item.backedUp ? ' · резервная копия доступна' : '';
+      const created = escapeHtml(formatSecurityDate(item.createdAt));
+      const lastUsed = item.lastUsedAt ? escapeHtml(formatSecurityDate(item.lastUsedAt)) : 'ещё не использовался';
+      const id = encodeURIComponent(String(item.id || ''));
+      const deleteButton = passkeys.length > 1
+        ? '<button type="button" class="btn btn-outline" data-passkey-revoke="' + escapeHtml(id) + '" style="margin-top:9px;">Удалить этот ключ</button>'
+        : '<p style="color:var(--text-muted);font-size:.76rem;margin:8px 0 0;">Последний ключ защищён от обычного удаления.</p>';
+      return '<article style="padding:11px 12px;border:1px solid var(--border, rgba(255,255,255,.1));border-radius:9px;">' +
+        '<strong>' + escapeHtml(item.label || 'Ключ доступа') + '</strong>' +
+        '<div style="color:var(--text-muted);font-size:.76rem;margin-top:4px;">Добавлен: ' + created + '</div>' +
+        '<div style="color:var(--text-muted);font-size:.76rem;margin-top:3px;">Последнее использование: ' + lastUsed + '</div>' +
+        '<div style="color:var(--text-muted);font-size:.76rem;margin-top:3px;">' + escapeHtml(deviceType + backup + ' · транспорт: ' + transports) + '</div>' +
+        deleteButton + '</article>';
+    }).join('') : '<p class="empty-state">Ключи доступа пока не зарегистрированы.</p>';
   } catch (error) {
     if (status) status.textContent = error.message || 'Не удалось проверить ключи доступа.';
+    if (list) list.innerHTML = '<p class="empty-state">Не удалось загрузить список ключей.</p>';
+  }
+}
+
+async function revokeAccountPasskey(encodedId, button) {
+  const credentialId = decodeURIComponent(String(encodedId || ''));
+  if (!credentialId || !window.confirm('Удалить выбранный ключ доступа? Для подтверждения потребуется Windows Hello / FIDO2. Последний ключ удалить нельзя.')) return;
+  if (button) button.disabled = true;
+  try {
+    await apiRequest('/api/auth/passkeys/' + encodeURIComponent(credentialId), { method: 'DELETE' });
+    showToast('Ключ доступа удалён.', 'success');
+    await loadPasskeyStatus();
+    await loadSecurityEvents();
+  } catch (error) {
+    if (button) button.disabled = false;
+    showToast(error.message || 'Не удалось удалить ключ доступа.', 'error');
   }
 }
 
@@ -1040,10 +1079,8 @@ async function registerAccountPasskey() {
   let totpCode = '';
   try {
     const currentStatus = await apiRequest('/api/auth/passkeys/status');
-    if (currentStatus.totpEnabled) {
-      totpCode = window.prompt('Введите код 2FA или один резервный код:') || '';
-      if (!totpCode) throw new Error('Регистрация отменена: требуется подтверждение 2FA.');
-    }
+    totpCode = window.prompt('Введите код 2FA или один резервный код:') || '';
+    if (!totpCode) throw new Error('Регистрация отменена: требуется подтверждение 2FA.');
     if (button) button.disabled = true;
     if (status) status.textContent = 'Подготавливаем регистрацию ключа…';
     const challenge = await apiRequest('/api/auth/passkeys/register-options', {
@@ -1104,7 +1141,7 @@ async function loadSecurityEvents() {
   try {
     const data = await apiRequest('/api/auth/security-events');
     const events = Array.isArray(data.events) ? data.events : [];
-    const labels = { account_registered: 'Аккаунт создан', login_succeeded: 'Успешный вход', login_succeeded_2fa: 'Успешный вход с 2FA', login_failed: 'Неудачная попытка входа', logout: 'Выход из аккаунта', session_revoked: 'Сессия завершена', passkey_registered: 'Зарегистрирован ключ доступа', passkeys_recovered: 'Ключи доступа восстановлены', root_action_passkey_verified: 'Подтверждено действие корневой сессии', root_action_passkey_failed: 'Неудачная проверка ключа доступа' };
+    const labels = { passkey_revoked: 'Ключ доступа удалён', account_registered: 'Аккаунт создан', login_succeeded: 'Успешный вход', login_succeeded_2fa: 'Успешный вход с 2FA', login_failed: 'Неудачная попытка входа', logout: 'Выход из аккаунта', session_revoked: 'Сессия завершена', passkey_registered: 'Зарегистрирован ключ доступа', passkeys_recovered: 'Ключи доступа восстановлены', root_action_passkey_verified: 'Подтверждено действие корневой сессии', root_action_passkey_failed: 'Неудачная проверка ключа доступа' };
     if (status) status.textContent = events.length ? 'Последние события безопасности: ' + events.length : 'Событий пока нет.';
     list.innerHTML = events.length ? events.map(event => {
       const label = labels[event.type] || 'Событие безопасности';
