@@ -61,6 +61,8 @@ jobs:
               curl --fail --silent --show-error --cookie-jar /tmp/profile-root.cookies --header 'Content-Type: application/json' --data "{\"email\":\"$test_email\",\"password\":\"$test_password\"}" http://127.0.0.1:3000/api/auth/register > /tmp/profile-register.json
               curl --fail --silent --show-error --cookie-jar /tmp/profile-second.cookies --header 'Content-Type: application/json' --data "{\"email\":\"$test_email\",\"password\":\"$test_password\"}" http://127.0.0.1:3000/api/auth/login > /tmp/profile-login.json
               curl --fail --silent --show-error --cookie /tmp/profile-second.cookies --header 'Content-Type: application/json' --request PUT --data '{"displayName":"CI Profile","bio":"Profile persistence test"}' http://127.0.0.1:3000/api/auth/profile > /tmp/profile-update.json
+              email_status=$(curl --silent --output /tmp/email-change-disabled.json --write-out '%{http_code}' --cookie /tmp/profile-second.cookies --header 'Content-Type: application/json' --data '{"purpose":"primary","email":"new-profile-test@example.test","password":"Profile-test-password-123!"}' http://127.0.0.1:3000/api/auth/email-change)
+              test "$email_status" = "503"
               curl --fail --silent --show-error --cookie /tmp/profile-second.cookies http://127.0.0.1:3000/api/auth/profile > /tmp/profile-read.json
               grep -q '"displayName":"CI Profile"' /tmp/profile-read.json
               grep -q '"bio":"Profile persistence test"' /tmp/profile-read.json
