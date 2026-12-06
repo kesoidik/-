@@ -883,7 +883,7 @@ async function routeApi(req, res, url) {
   // root session must carry a fresh, path-bound WebAuthn assertion from its registered authenticator.
   const rootSession = Boolean(user && user.root_session_id && user.session_id === user.root_session_id);
   const mutatingMethod = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method);
-  const passkeyBootstrapPaths = new Set(['/api/auth/logout', '/api/auth/passkeys/register-options', '/api/auth/passkeys/register-verify', '/api/auth/passkeys/recover', '/api/auth/security-notifications/read-all']);
+  const passkeyBootstrapPaths = new Set(['/api/auth/logout', '/api/auth/passkeys/register-options', '/api/auth/passkeys/register-verify', '/api/auth/passkeys/recover', '/api/auth/security-notifications/read-all', '/api/auth/password-reset/request', '/api/auth/password-reset']);
   if (rootSession && mutatingMethod && !passkeyBootstrapPaths.has(pathname)) {
     const passkeyCount = Number(db.prepare('SELECT COUNT(*) AS count FROM passkeys WHERE user_id=?').get(user.id).count);
     if (!passkeyCount) return sendJson(res, 428, { error: 'Для корневой сессии сначала зарегистрируйте ключ доступа Windows Hello или FIDO2 в разделе безопасности аккаунта.' });
