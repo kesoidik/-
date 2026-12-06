@@ -770,14 +770,21 @@ function checkRateLimit(req, key, max = 12, windowMs = 10 * 60 * 1000) {
   let bucket = rateBuckets.get(bucketKey);
   if (!bucket || now >= bucket.resetAt) bucket = { start: now, count: 0, resetAt: now + windowMs };
   bucket.count++;
+  // Refresh insertion order so the least recently used buckets are evicted first.
+  rateBuckets.delete(bucketKey);
   rateBuckets.set(bucketKey, bucket);
 
-  // Periodically remove expired entries so one-off IPs do not accumulate forever.
+  // Periodically remove expired entries and enforce a hard memory bound.
   rateCleanupCounter++;
   if (rateCleanupCounter >= 128 || rateBuckets.size > 5000) {
     rateCleanupCounter = 0;
     for (const [storedKey, storedBucket] of rateBuckets) {
       if (now >= storedBucket.resetAt) rateBuckets.delete(storedKey);
+    }
+    while (rateBuckets.size > 5000) {
+      const oldestKey = rateBuckets.keys().next().value;
+      if (oldestKey === undefined) break;
+      rateBuckets.delete(oldestKey);
     }
   }
 
