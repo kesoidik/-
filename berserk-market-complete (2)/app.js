@@ -2073,7 +2073,55 @@ function importJSON(e) {
 }
 
 // ===================== MODAL =====================
+let pendingDepositInstructionContinue = null;
+let depositInstructionActionInProgress = false;
+
+async function showDepositInstructionsBeforeDeposit(onContinue) {
+  if (typeof onContinue !== 'function') throw new Error('Не задано действие после инструкции');
+  if (!currentUser) {
+    showToast('Войдите в аккаунт перед пополнением баланса', 'error');
+    return false;
+  }
+  try {
+    const preference = await apiRequest('/api/auth/deposit-instructions');
+    if (preference.dismissed) {
+      await onContinue();
+      return true;
+    }
+  } catch (error) {
+    showToast(error.message || 'Не удалось загрузить инструкцию', 'error');
+    return false;
+  }
+  pendingDepositInstructionContinue = onContinue;
+  document.getElementById('depositInstructionsModal')?.classList.add('open');
+  return false;
+}
+
+async function continueAfterDepositInstructions(neverShowAgain) {
+  if (depositInstructionActionInProgress) return;
+  const modal = document.getElementById('depositInstructionsModal');
+  const callback = pendingDepositInstructionContinue;
+  if (!callback) { modal?.classList.remove('open'); return; }
+  depositInstructionActionInProgress = true;
+  const buttons = ['depositInstructionsContinue', 'depositInstructionsNever']
+    .map(id => document.getElementById(id)).filter(Boolean);
+  buttons.forEach(button => { button.disabled = true; });
+  try {
+    if (neverShowAgain) await apiRequest('/api/auth/deposit-instructions/dismiss', { method: 'POST', body: '{}' });
+    pendingDepositInstructionContinue = null;
+    modal?.classList.remove('open');
+    await callback();
+  } catch (error) {
+    showToast(error.message || 'Не удалось продолжить пополнение', 'error');
+  } finally {
+    depositInstructionActionInProgress = false;
+    buttons.forEach(button => { button.disabled = false; });
+  }
+}
+
 function setupModal() {
+  document.getElementById('depositInstructionsContinue')?.addEventListener('click', () => continueAfterDepositInstructions(false));
+  document.getElementById('depositInstructionsNever')?.addEventListener('click', () => continueAfterDepositInstructions(true));
   document.getElementById('modalClose').addEventListener('click', closeModal);
   document.getElementById('productModal').addEventListener('click', (e) => {
     if (e.target.id === 'productModal') closeModal();
@@ -2967,3 +3015,4 @@ window.editProduct = editProduct;
 window.quickPrice = quickPrice;
 window.toggleActive = toggleActive;
 window.deleteProduct = deleteProduct;
+window.showDepositInstructionsBeforeDeposit = showDepositInstructionsBeforeDeposit;
