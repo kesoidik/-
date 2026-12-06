@@ -67,6 +67,19 @@ jobs:
               curl --fail --silent --show-error --cookie /tmp/profile-second.cookies http://127.0.0.1:3000/api/auth/profile > /tmp/profile-read.json
               grep -q '"displayName":"CI Profile"' /tmp/profile-read.json
               grep -q '"bio":"Profile persistence test"' /tmp/profile-read.json
+              verify_token="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+              node -e "const fs=require('node:fs');const crypto=require('node:crypto');const {DatabaseSync}=require('node:sqlite');const user=JSON.parse(fs.readFileSync('/tmp/profile-register.json','utf8')).user;const db=new DatabaseSync('data/berserk-market.sqlite');db.prepare('INSERT INTO pending_email_changes(user_id,purpose,target_email,token_hash,expires_at,created_at) VALUES(?,?,?,?,?,?)').run(user.id,'primary','verified-profile-test@example.test',crypto.createHash('sha256').update('AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA').digest('hex'),Date.now()+60000,Date.now());db.close()" 
+              preview_status=$(curl --silent --output /tmp/email-preview.html --write-out '%{http_code}' "http://127.0.0.1:3000/api/auth/email/verify?token=$verify_token")
+              test "$preview_status" = "200"
+              grep -q 'Подтвердить email?' /tmp/email-preview.html
+              curl --fail --silent --show-error --cookie /tmp/profile-second.cookies http://127.0.0.1:3000/api/auth/profile > /tmp/profile-before-confirm.json
+              grep -q "\"email\":\"$test_email\"" /tmp/profile-before-confirm.json
+              confirm_status=$(curl --silent --output /tmp/email-confirm.html --write-out '%{http_code}' --request POST --header 'Content-Type: application/x-www-form-urlencoded' --data "token=$verify_token" http://127.0.0.1:3000/api/auth/email/verify)
+              test "$confirm_status" = "200"
+              grep -q 'Новый основной адрес успешно установлен' /tmp/email-confirm.html
+              curl --fail --silent --show-error --cookie /tmp/profile-second.cookies http://127.0.0.1:3000/api/auth/profile > /tmp/profile-after-confirm.json
+              grep -q '"email":"verified-profile-test@example.test"' /tmp/profile-after-confirm.json
+              grep -q '"emailVerified":true' /tmp/profile-after-confirm.json
               exit 0
             fi
             sleep 1
