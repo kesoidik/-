@@ -1,0 +1,27 @@
+name: Validate Berserk Market
+
+on:
+  push:
+    branches:
+      - berserk-market-six-blocks
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  syntax-and-dependencies:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+      - name: Install dependencies
+        working-directory: berserk-market-complete (2)
+        run: npm install --no-audit --no-fund
+      - name: Check JavaScript syntax
+        working-directory: berserk-market-complete (2)
+        run: |
+          node --check server.js
+          node --check app.js
+          node -e "require('@simplewebauthn/server')"
