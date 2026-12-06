@@ -497,6 +497,15 @@ function sessionDetails(req) {
     ipAddress
   };
 }
+function assignRootSessionIfMissing(userId) {
+  const account = db.prepare('SELECT root_session_id FROM users WHERE id=?').get(userId);
+  if (account?.root_session_id) return account.root_session_id;
+  const firstSession = db.prepare('SELECT id FROM sessions WHERE user_id=? AND revoked_at IS NULL AND expires_at>? ORDER BY created_at ASC,id ASC LIMIT 1')
+    .get(userId, Date.now());
+  if (!firstSession) return '';
+  db.prepare('UPDATE users SET root_session_id=? WHERE id=? AND root_session_id IS NULL').run(firstSession.id, userId);
+  return db.prepare('SELECT root_session_id FROM users WHERE id=?').get(userId)?.root_session_id || '';
+}
 
 function getUser(req) {
   const token = cookieValue(req, 'bm_session');
@@ -1150,6 +1159,7 @@ async function routeApi(req, res, url) {
     const details = sessionDetails(req);
     db.prepare('INSERT INTO sessions(id,token_hash,user_id,expires_at,created_at,device_name,user_agent,ip_address,last_seen_at) VALUES(?,?,?,?,?,?,?,?,?)')
       .run(details.id, tokenHash, row.id, expiresAt, Date.now(), details.deviceName, details.userAgent, details.ipAddress, Date.now());
+    row.root_session_id = assignRootSessionIfMissing(row.id);
     linkGuestOrdersToUser(req, row.id);
     logSecurityEvent(req, row.id, 'login_succeeded');
     return sendJson(res, 200, { user: publicUser({ ...row, role, session_id: details.id }) }, { 'Set-Cookie': sessionCookie(token, SESSION_DAYS * 86400) });
@@ -1190,6 +1200,7 @@ async function routeApi(req, res, url) {
     const details = sessionDetails(req);
     db.prepare('INSERT INTO sessions(id,token_hash,user_id,expires_at,created_at,device_name,user_agent,ip_address,last_seen_at) VALUES(?,?,?,?,?,?,?,?,?)')
       .run(details.id, hashToken(token), account.id, expiresAt, Date.now(), details.deviceName, details.userAgent, details.ipAddress, Date.now());
+    account.root_session_id = assignRootSessionIfMissing(account.id);
     linkGuestOrdersToUser(req, account.id);
     logSecurityEvent(req, account.id, 'login_succeeded_2fa');
     return sendJson(res, 200, { user: publicUser({ ...account, role, session_id: details.id }) }, { 'Set-Cookie': sessionCookie(token, SESSION_DAYS * 86400) });
