@@ -1996,29 +1996,21 @@ async function routeApi(req, res, url) {
     if (targetId === OWNER_USER_ID) return sendJson(res, 403, { error: 'Главный аккаунт владельца защищён от изменений через панель' });
     if (targetId === Number(user.id)) return sendJson(res, 403, { error: 'Нельзя менять собственную роль или блокировать свой аккаунт отсюда' });
     const body = await readBody(req);
-    const allowed = new Set(['role', 'loginLocked']);
-    if (!Object.keys(body).length || Object.keys(body).some(key => !allowed.has(key))) {
-      return sendJson(res, 400, { error: 'Разрешены только поля role и loginLocked' });
+    if (Object.keys(body).length !== 1 || !Object.hasOwn(body, 'loginLocked')) {
+      return sendJson(res, 400, { error: 'Через панель разрешено изменять только loginLocked. Роль владельца назначается при первоначальной настройке.' });
     }
-    if (Object.hasOwn(body, 'role') && !['admin', 'customer'].includes(body.role)) {
-      return sendJson(res, 400, { error: 'Недопустимая роль аккаунта' });
-    }
-    if (Object.hasOwn(body, 'loginLocked') && typeof body.loginLocked !== 'boolean') {
+    if (typeof body.loginLocked !== 'boolean') {
       return sendJson(res, 400, { error: 'loginLocked должен быть логическим значением' });
     }
     db.exec('BEGIN IMMEDIATE');
     try {
-      const current = db.prepare('SELECT id,email,role,login_locked FROM users WHERE id=?').get(targetId);
+      const current = db.prepare('SELECT id,email,login_locked FROM users WHERE id=?').get(targetId);
       if (!current) { db.exec('ROLLBACK'); return sendJson(res, 404, { error: 'Аккаунт не найден' }); }
-      const next = {
-        role: Object.hasOwn(body, 'role') ? body.role : current.role,
-        loginLocked: Object.hasOwn(body, 'loginLocked') ? body.loginLocked : Number(current.login_locked || 0) === 1
-      };
-      db.prepare('UPDATE users SET role=?,login_locked=? WHERE id=?').run(next.role, next.loginLocked ? 1 : 0, targetId);
-      recordAdminAudit(user.id, 'user_account_updated', 'user', targetId,
-        { role: current.role, loginLocked: Number(current.login_locked || 0) === 1 },
-        next);
-      logSecurityEvent(req, targetId, 'admin_account_updated', { actorUserId: user.id, role: next.role, loginLocked: next.loginLocked });
+      const next = { loginLocked: body.loginLocked };
+      db.prepare('UPDATE users SET login_locked=? WHERE id=?').run(next.loginLocked ? 1 : 0, targetId);
+      recordAdminAudit(user.id, 'user_login_lock_updated', 'user', targetId,
+        { loginLocked: Number(current.login_locked || 0) === 1 }, next);
+      logSecurityEvent(req, targetId, 'admin_login_lock_updated', { actorUserId: user.id, loginLocked: next.loginLocked });
       db.exec('COMMIT');
       return sendJson(res, 200, { ok: true, user: { id: targetId, email: current.email, ...next } });
     } catch (error) {
