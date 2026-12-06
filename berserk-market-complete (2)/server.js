@@ -618,9 +618,11 @@ async function requireSessionAge(req, user, minimumAgeMs, message) {
   }
 }
 
-function requireAdmin(user) {
+async function requireAdmin(req, user) {
   requireAuth(user);
   if (user.role !== 'admin') throw Object.assign(new Error('Доступ разрешён только владельцу сайта'), { status: 403 });
+  await requireSessionAge(req, user, 7 * 24 * 60 * 60 * 1000,
+    'Административные действия с нового подключения доступны через 7 дней после его обнаружения.');
 }
 
 // Enforce restrictions using the session creation timestamp stored by the server.
@@ -1318,7 +1320,7 @@ async function routeApi(req, res, url) {
 
   if (pathname === '/api/products' && method === 'GET') return sendJson(res, 200, { products: listProducts(user?.role === 'admin') });
   if (pathname === '/api/products' && method === 'POST') {
-    requireAdmin(user);
+    await requireAdmin(req, user);
     const body = await readBody(req);
     const maxId = db.prepare('SELECT COALESCE(MAX(id),0) AS id FROM products').get().id;
     const product = cleanProduct(body.product, maxId + 1);
@@ -1326,7 +1328,7 @@ async function routeApi(req, res, url) {
     return sendJson(res, 201, { product });
   }
   if (pathname === '/api/products/import' && method === 'PUT') {
-    requireAdmin(user);
+    await requireAdmin(req, user);
     const body = await readBody(req);
     if (!Array.isArray(body.products) || body.products.length > 500) return sendJson(res, 400, { error: 'Неверный список товаров' });
     const tx = db.prepare('INSERT INTO products(id,data,updated_at) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at');
@@ -1345,7 +1347,7 @@ async function routeApi(req, res, url) {
   }
   const productMatch = pathname.match(/^\/api\/products\/(\d+)$/);
   if (productMatch && method === 'PUT') {
-    requireAdmin(user);
+    await requireAdmin(req, user);
     const id = Number(productMatch[1]);
     if (!getProduct(id)) return sendJson(res, 404, { error: 'Объявление не найдено' });
     const body = await readBody(req);
@@ -1354,7 +1356,7 @@ async function routeApi(req, res, url) {
     return sendJson(res, 200, { product });
   }
   if (productMatch && method === 'DELETE') {
-    requireAdmin(user);
+    await requireAdmin(req, user);
     const id = Number(productMatch[1]);
     db.prepare('DELETE FROM products WHERE id=?').run(id);
     return sendJson(res, 200, { ok: true });
@@ -1362,7 +1364,7 @@ async function routeApi(req, res, url) {
 
   if (pathname === '/api/settings' && method === 'GET') return sendJson(res, 200, { tonAddress: getTonAddress(), contactLinks: getContactLinks() });
   if (pathname === '/api/settings' && method === 'PUT') {
-    requireAdmin(user);
+    await requireAdmin(req, user);
     const body = await readBody(req, 32_000);
     const tonAddress = String(body.tonAddress || getTonAddress()).trim();
     if (!validateWallet(tonAddress, 'TON')) return sendJson(res, 400, { error: 'Некорректный TON-адрес' });
@@ -1488,7 +1490,7 @@ async function routeApi(req, res, url) {
       }
     }
     if (method === 'POST' && action === 'complete') {
-      requireAdmin(user);
+      await requireAdmin(req, user);
       if (order.type !== 'service' || order.status !== 'new') return sendJson(res, 409, { error: 'Эту заявку нельзя завершить в текущем статусе' });
       order.status = 'completed';
       order.fulfilledAt = Date.now();
@@ -1496,7 +1498,7 @@ async function routeApi(req, res, url) {
       return sendJson(res, 200, { order });
     }
     if (method === 'POST' && action === 'fulfill') {
-      requireAdmin(user);
+      await requireAdmin(req, user);
       if (order.status !== 'paid') return sendJson(res, 409, { error: 'Сначала необходимо подтвердить оплату' });
       order.status = 'usdt_sent';
       order.fulfilledAt = Date.now();
@@ -1509,7 +1511,7 @@ async function routeApi(req, res, url) {
         order.status = 'cancelled'; updateOrder(order); return sendJson(res, 200, { order });
       }
       if (body.status === 'usdt_sent') {
-        requireAdmin(user);
+        await requireAdmin(req, user);
         if (order.status !== 'paid') return sendJson(res, 409, { error: 'Нельзя выдать токен до подтверждения оплаты' });
         order.status = 'usdt_sent'; order.fulfilledAt = Date.now(); updateOrder(order); return sendJson(res, 200, { order });
       }
