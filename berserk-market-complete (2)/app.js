@@ -1197,29 +1197,39 @@ async function registerRootWebAuthn() {
     return;
   }
   button.disabled = true;
-  if (status) status.textContent = 'Подготавливаем регистрацию ключа…';
+  let browserKeySaved = false;
+  if (status) status.textContent = 'Подготавливаем регистрацию ключа устройства и браузерного профиля…';
   try {
     const start = await apiRequest('/api/auth/root-webauthn/register/options', {
       method: 'POST',
       body: JSON.stringify({ password, totpCode })
     });
+    const browserKeyPair = await createRootBrowserKeyPair();
     const credential = await navigator.credentials.create({
       publicKey: decodeWebAuthnPublicKeyOptions(start.options)
     });
-    if (!credential) throw new Error('Регистрация ключа отменена.');
+    if (!credential) throw new Error('Регистрация ключа устройства отменена.');
+    await saveRootBrowserPrivateKey(browserKeyPair.privateKey);
+    browserKeySaved = true;
     const result = await apiRequest('/api/auth/root-webauthn/register/verify', {
       method: 'POST',
       body: JSON.stringify({
         challengeId: start.challengeId,
-        credential: serializeWebAuthnCredential(credential)
+        credential: serializeWebAuthnCredential(credential),
+        browserPublicKeyJwk: browserKeyPair.publicKeyJwk
       })
     });
+    if (!result.registered || !result.browserKeyRegistered) {
+      throw new Error('Сервер не подтвердил регистрацию ключа устройства и браузерного профиля.');
+    }
     passwordInput.value = '';
     if (totpInput) totpInput.value = '';
-    if (!result.registered) throw new Error('Сервер не подтвердил регистрацию ключа.');
-    showToast('Ключ исходного устройства зарегистрирован.', 'success');
+    showToast('Ключ устройства и исходный профиль браузера зарегистрированы.', 'success');
     await loadRootWebAuthnStatus();
   } catch (error) {
+    if (browserKeySaved) {
+      try { await deleteRootBrowserPrivateKey(); } catch {}
+    }
     if (status) status.textContent = error.message || 'Не удалось зарегистрировать ключ.';
     showToast(error.message || 'Не удалось зарегистрировать ключ устройства.', 'error');
     button.disabled = false;
