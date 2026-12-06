@@ -784,8 +784,13 @@ function saveOrder(order, userId, guestHash = null) {
   db.prepare('INSERT INTO orders(id,user_id,guest_token_hash,data,created_at) VALUES(?,?,?,?,?)')
     .run(order.id, userId || null, guestHash || null, JSON.stringify(order), order.createdAt);
 }
-function updateOrder(order) {
-  db.prepare('UPDATE orders SET data=? WHERE id=?').run(JSON.stringify(order), order.id);
+function transitionOrder(order, expectedStatus, nextStatus, timestampField = '') {
+  const nextOrder = { ...order, status: nextStatus };
+  if (timestampField) nextOrder[timestampField] = Date.now();
+  const result = db.prepare(`UPDATE orders SET data=?
+    WHERE id=? AND json_extract(data, '$.status')=?`)
+    .run(JSON.stringify(nextOrder), order.id, expectedStatus);
+  return result.changes === 1 ? nextOrder : null;
 }
 function orderBelongsTo(orderId, user, guestHash = '') {
   const row = db.prepare('SELECT user_id, guest_token_hash FROM orders WHERE id=?').get(orderId);
@@ -2032,28 +2037,30 @@ async function routeApi(req, res, url) {
     if (method === 'POST' && action === 'complete') {
       requireAdmin(user);
       if (order.type !== 'service' || order.status !== 'new') return sendJson(res, 409, { error: 'Эту заявку нельзя завершить в текущем статусе' });
-      order.status = 'completed';
-      order.fulfilledAt = Date.now();
-      updateOrder(order);
-      return sendJson(res, 200, { order });
+      const completedOrder = transitionOrder(order, 'new', 'completed', 'fulfilledAt');
+      if (!completedOrder) return sendJson(res, 409, { error: 'Статус заявки уже изменился' });
+      return sendJson(res, 200, { order: completedOrder });
     }
     if (method === 'POST' && action === 'fulfill') {
       requireAdmin(user);
       if (order.status !== 'paid') return sendJson(res, 409, { error: 'Сначала необходимо подтвердить оплату' });
-      order.status = 'usdt_sent';
-      order.fulfilledAt = Date.now();
-      updateOrder(order);
-      return sendJson(res, 200, { order });
+      const fulfilledOrder = transitionOrder(order, 'paid', 'usdt_sent', 'fulfilledAt');
+      if (!fulfilledOrder) return sendJson(res, 409, { error: 'Статус заказа уже изменился' });
+      return sendJson(res, 200, { order: fulfilledOrder });
     }
     if (method === 'PATCH' && !action) {
       const body = await readBody(req, 16_000);
       if (body.status === 'cancelled' && order.status === 'awaiting_payment') {
-        order.status = 'cancelled'; updateOrder(order); return sendJson(res, 200, { order });
+        const cancelledOrder = transitionOrder(order, 'awaiting_payment', 'cancelled');
+        if (!cancelledOrder) return sendJson(res, 409, { error: 'Статус заказа уже изменился; обновите страницу' });
+        return sendJson(res, 200, { order: cancelledOrder });
       }
       if (body.status === 'usdt_sent') {
         requireAdmin(user);
         if (order.status !== 'paid') return sendJson(res, 409, { error: 'Нельзя выдать токен до подтверждения оплаты' });
-        order.status = 'usdt_sent'; order.fulfilledAt = Date.now(); updateOrder(order); return sendJson(res, 200, { order });
+        const fulfilledOrder = transitionOrder(order, 'paid', 'usdt_sent', 'fulfilledAt');
+        if (!fulfilledOrder) return sendJson(res, 409, { error: 'Статус заказа уже изменился' });
+        return sendJson(res, 200, { order: fulfilledOrder });
       }
       return sendJson(res, 403, { error: 'Недопустимое изменение заказа' });
     }
