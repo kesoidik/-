@@ -663,6 +663,7 @@ function setupAccount() {
     } finally { button.disabled = false; }
   });
   document.getElementById('accountLogoutBtn')?.addEventListener('click', logout);
+  document.getElementById('accountPasswordChangeBtn')?.addEventListener('click', changeAccountPassword);
   document.getElementById('securityRefreshBtn')?.addEventListener('click', loadSecuritySessions);
   document.getElementById('securityEventsRefreshBtn')?.addEventListener('click', loadSecurityEvents);
   document.getElementById('securityNotificationsReadBtn')?.addEventListener('click', markSecurityNotificationsRead);
@@ -746,6 +747,55 @@ function renderAccountLoginLock() {
     ? 'Новые входы запрещены. Уже открытые сессии продолжают работать.'
     : 'Новые входы в аккаунт разрешены.';
   if (button) button.textContent = accountLoginLocked ? 'Разрешить новые входы' : 'Запретить новые входы';
+}
+
+async function changeAccountPassword() {
+  const currentInput = document.getElementById('accountPasswordCurrent');
+  const nextInput = document.getElementById('accountPasswordNew');
+  const confirmInput = document.getElementById('accountPasswordConfirm');
+  const totpInput = document.getElementById('accountPasswordTotp');
+  const button = document.getElementById('accountPasswordChangeBtn');
+  const currentPassword = currentInput?.value || '';
+  const newPassword = nextInput?.value || '';
+  const confirmPassword = confirmInput?.value || '';
+  const revokeOtherSessions = !!document.getElementById('accountPasswordRevokeOthers')?.checked;
+  if (!currentPassword || !newPassword) {
+    showToast('Введите текущий и новый пароль.', 'error');
+    (!currentPassword ? currentInput : nextInput)?.focus();
+    return;
+  }
+  if (newPassword.length < 12) {
+    showToast('Новый пароль должен содержать минимум 12 символов.', 'error');
+    nextInput?.focus();
+    return;
+  }
+  if (newPassword !== confirmPassword) {
+    showToast('Подтверждение нового пароля не совпадает.', 'error');
+    confirmInput?.focus();
+    return;
+  }
+  const message = revokeOtherSessions
+    ? 'Изменить пароль и завершить все остальные активные сессии? Текущая сессия останется открытой.'
+    : 'Изменить пароль? Остальные активные сессии продолжат работать.';
+  if (!window.confirm(message)) return;
+  if (button) button.disabled = true;
+  try {
+    const result = await apiRequest('/api/auth/password', {
+      method: 'POST',
+      body: JSON.stringify({ currentPassword, newPassword, revokeOtherSessions, totpCode: totpInput?.value || '' })
+    });
+    if (currentInput) currentInput.value = '';
+    if (nextInput) nextInput.value = '';
+    if (confirmInput) confirmInput.value = '';
+    if (totpInput) totpInput.value = '';
+    if (currentUser) currentUser.isRootSession = !!result.isRootSession;
+    showToast('Пароль успешно изменён. Завершено сессий: ' + Number(result.revokedSessions || 0) + '.', 'success');
+    await Promise.all([loadSecuritySessions(), loadSecurityEvents(), loadSecurityNotifications(), loadPasskeyStatus()]);
+  } catch (error) {
+    showToast(error.message || 'Не удалось изменить пароль.', 'error');
+  } finally {
+    if (button) button.disabled = false;
+  }
 }
 
 async function loadAccountLoginLock() {
