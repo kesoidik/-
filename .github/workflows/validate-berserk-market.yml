@@ -40,6 +40,8 @@ jobs:
               test "$status" = "401"
               status=$(curl --silent --output /dev/null --write-out '%{http_code}' --request DELETE http://127.0.0.1:3000/api/auth/passkeys/test-credential)
               test "$status" = "401"
+              status=$(curl --silent --output /dev/null --write-out '%{http_code}' --request POST --header 'Content-Type: application/json' --data '{}' http://127.0.0.1:3000/api/auth/password)
+              test "$status" = "401"
               status=$(curl --silent --output /dev/null --write-out '%{http_code}' http://127.0.0.1:3000/api/auth/security-notifications)
               test "$status" = "401"
               status=$(curl --silent --output /dev/null --write-out '%{http_code}' --request POST http://127.0.0.1:3000/api/auth/security-notifications/read-all)
