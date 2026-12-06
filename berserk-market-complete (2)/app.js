@@ -664,6 +664,7 @@ function setupAccount() {
   });
   document.getElementById('accountLogoutBtn')?.addEventListener('click', logout);
   document.getElementById('accountPasswordChangeBtn')?.addEventListener('click', changeAccountPassword);
+  document.getElementById('accountProfileSaveBtn')?.addEventListener('click', saveAccountProfile);
   document.getElementById('securityRefreshBtn')?.addEventListener('click', loadSecuritySessions);
   document.getElementById('securityEventsRefreshBtn')?.addEventListener('click', loadSecurityEvents);
   document.getElementById('securityNotificationsReadBtn')?.addEventListener('click', markSecurityNotificationsRead);
@@ -706,6 +707,7 @@ function refreshAccountUI() {
   if (role) role.textContent = currentUser ? (currentUser.isAdmin ? 'Владелец сайта' : 'Покупатель') : '';
   renderMyOrders();
   if (currentUser) {
+    loadAccountProfile();
     loadSecuritySessions();
     loadSecurityEvents();
     loadSecurityNotifications();
@@ -732,6 +734,10 @@ function refreshAccountUI() {
     if (notificationBadge) notificationBadge.style.display = 'none';
     const passkeyPanel = document.getElementById('passkeySecurityPanel');
     if (passkeyPanel) passkeyPanel.style.display = 'none';
+    const profileName = document.getElementById('accountProfileName');
+    const profileBio = document.getElementById('accountProfileBio');
+    if (profileName) profileName.value = '';
+    if (profileBio) profileBio.value = '';
   }
 }
 
@@ -747,6 +753,57 @@ function renderAccountLoginLock() {
     ? 'Новые входы запрещены. Уже открытые сессии продолжают работать.'
     : 'Новые входы в аккаунт разрешены.';
   if (button) button.textContent = accountLoginLocked ? 'Разрешить новые входы' : 'Запретить новые входы';
+}
+
+async function loadAccountProfile() {
+  if (!currentUser) return;
+  const nameInput = document.getElementById('accountProfileName');
+  const bioInput = document.getElementById('accountProfileBio');
+  const status = document.getElementById('accountProfileStatus');
+  if (!nameInput || !bioInput) return;
+  try {
+    const profile = await apiRequest('/api/auth/profile');
+    nameInput.value = String(profile.displayName || '');
+    bioInput.value = String(profile.bio || '');
+    if (status) status.textContent = 'Профиль загружен.';
+  } catch (error) {
+    if (status) status.textContent = error.message || 'Не удалось загрузить профиль.';
+  }
+}
+
+async function saveAccountProfile() {
+  const nameInput = document.getElementById('accountProfileName');
+  const bioInput = document.getElementById('accountProfileBio');
+  const status = document.getElementById('accountProfileStatus');
+  const button = document.getElementById('accountProfileSaveBtn');
+  const displayName = String(nameInput?.value || '').trim();
+  const bio = String(bioInput?.value || '').trim();
+  if (displayName && (displayName.length < 2 || displayName.length > 32)) {
+    showToast('Имя профиля должно содержать от 2 до 32 символов.', 'error');
+    nameInput?.focus();
+    return;
+  }
+  if (bio.length > 240) {
+    showToast('Описание профиля не должно превышать 240 символов.', 'error');
+    bioInput?.focus();
+    return;
+  }
+  if (button) button.disabled = true;
+  try {
+    const result = await apiRequest('/api/auth/profile', {
+      method: 'PUT',
+      body: JSON.stringify({ displayName, bio })
+    });
+    if (nameInput) nameInput.value = result.displayName || '';
+    if (bioInput) bioInput.value = result.bio || '';
+    if (status) status.textContent = 'Изменения сохранены.';
+    showToast('Профиль обновлён.', 'success');
+  } catch (error) {
+    if (status) status.textContent = error.message || 'Не удалось сохранить профиль.';
+    showToast(error.message || 'Не удалось сохранить профиль.', 'error');
+  } finally {
+    if (button) button.disabled = false;
+  }
 }
 
 async function changeAccountPassword() {
