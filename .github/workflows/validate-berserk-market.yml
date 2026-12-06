@@ -34,6 +34,12 @@ jobs:
           trap 'kill "$server_pid" 2>/dev/null || true' EXIT
           for attempt in $(seq 1 30); do
             if curl --fail --silent http://127.0.0.1:3000/api/health; then
+              status=$(curl --silent --output /dev/null --write-out '%{http_code}' http://127.0.0.1:3000/api/auth/passkeys/status)
+              test "$status" = "401"
+              status=$(curl --silent --output /dev/null --write-out '%{http_code}' --request POST --header 'Content-Type: application/json' --data '{}' http://127.0.0.1:3000/api/auth/passkeys/recover)
+              test "$status" = "401"
+              status=$(curl --silent --output /dev/null --write-out '%{http_code}' 'http://127.0.0.1:3000/api/auth/root-proof/options?method=POST&path=%2Fapi%2Fauth%2Fpasskeys%2Frecover')
+              test "$status" = "401"
               exit 0
             fi
             sleep 1
