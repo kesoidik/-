@@ -1132,7 +1132,7 @@ async function routeApi(req, res, url) {
     const body = await readBody(req, 16_000);
     const email = String(body.email || '').trim().toLowerCase();
     const password = String(body.password || '');
-    const row = db.prepare('SELECT id,email,password_hash,role,login_locked,totp_enabled FROM users WHERE email=?').get(email);
+    const row = db.prepare('SELECT id,email,password_hash,role,login_locked,totp_enabled,root_session_id FROM users WHERE email=?').get(email);
     if (!row || !verifyPassword(password, row.password_hash)) { logSecurityEvent(req, row?.id || null, 'login_failed'); return sendJson(res, 401, { error: 'Неверный email или пароль' }); }
     if (Number(row.login_locked) === 1) return sendJson(res, 403, { error: 'Новые входы в этот аккаунт запрещены. Используйте уже открытую сессию, чтобы изменить настройку.' });
     if (Number(row.totp_enabled) === 1) {
