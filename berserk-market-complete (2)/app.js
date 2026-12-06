@@ -145,7 +145,7 @@ async function apiRequest(path, options = {}) {
     data = await response.json().catch(() => ({}));
   } else {
     const raw = await response.text().catch(() => '');
-    if (response.status === 404 || /<!doctype html|<html[\\s>]/i.test(raw)) {
+    if (response.status === 404 || /<!doctype html|<html[\s>]/i.test(raw)) {
       throw new Error('Серверная часть не найдена на этом адресе. Сейчас хостинг, похоже, отдаёт только статические файлы. Нужен запуск Node.js-команды npm start.');
     }
   }
