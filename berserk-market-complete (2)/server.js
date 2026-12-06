@@ -190,7 +190,8 @@ const userColumnDefinitions = [
   ['totp_pending_expires_at', 'INTEGER'],
   ['totp_enabled', 'INTEGER NOT NULL DEFAULT 0'],
   ['totp_last_counter', 'INTEGER NOT NULL DEFAULT -1'],
-  ['root_session_id', 'TEXT']
+  ['root_session_id', 'TEXT'],
+  ['deposit_instructions_dismissed_at', 'INTEGER']
 ];
 for (const [columnName, definition] of userColumnDefinitions) {
   if (!userColumnNames.has(columnName)) {
@@ -1089,6 +1090,20 @@ async function routeApi(req, res, url) {
   if (pathname === '/api/health' && method === 'GET') return sendJson(res, 200, { ok: true, database: 'sqlite' });
 
   if (pathname === '/api/auth/me' && method === 'GET') return sendJson(res, 200, { user: publicUser(user) });
+
+  if (pathname === '/api/auth/deposit-instructions' && method === 'GET') {
+    requireAuth(user);
+    checkRateLimit(req, 'deposit-instructions-read', 30, 60_000);
+    const row = db.prepare('SELECT deposit_instructions_dismissed_at FROM users WHERE id=?').get(user.id);
+    return sendJson(res, 200, { dismissed: Boolean(row?.deposit_instructions_dismissed_at) });
+  }
+  if (pathname === '/api/auth/deposit-instructions/dismiss' && method === 'POST') {
+    requireAuth(user);
+    checkRateLimit(req, 'deposit-instructions-dismiss', 10, 60_000);
+    db.prepare('UPDATE users SET deposit_instructions_dismissed_at=COALESCE(deposit_instructions_dismissed_at, ?) WHERE id=?')
+      .run(Date.now(), user.id);
+    return sendJson(res, 200, { ok: true, dismissed: true });
+  }
 
   // BERSERK_EMAIL_CHANGE_V1: the current address remains active until the target mailbox proves ownership.
   if (pathname === '/api/auth/email-change' && method === 'POST') {
