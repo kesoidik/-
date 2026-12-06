@@ -1655,7 +1655,7 @@ async function loadAdminAudit(reset = true) {
   }
 }
 
-function showDashboard() {
+async function showDashboard() {
   document.getElementById('adminLogin').style.display = 'none';
   document.getElementById('adminDashboard').style.display = 'block';
   const tonInput = document.getElementById('tonPaymentAddress');
