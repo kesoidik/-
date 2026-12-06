@@ -261,6 +261,21 @@ if ((userIdColumn && Number(userIdColumn.notnull) === 1) || !orderColumns.some(c
   }
 }
 
+// BERSERK_PAYMENT_TX_CLAIMS_V1: a chain transaction can settle at most one order.
+// Legacy hashes are imported without failing startup if old data contains duplicates.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS payment_transaction_claims (
+    tx_hash TEXT PRIMARY KEY,
+    order_id TEXT NOT NULL UNIQUE REFERENCES orders(id) ON DELETE CASCADE,
+    created_at INTEGER NOT NULL
+  );
+  INSERT OR IGNORE INTO payment_transaction_claims(tx_hash, order_id, created_at)
+    SELECT json_extract(data, '$.txHash'), id, COALESCE(json_extract(data, '$.paidAt'), created_at)
+    FROM orders
+    WHERE json_extract(data, '$.txHash') IS NOT NULL
+      AND json_extract(data, '$.txHash') <> '';
+`);
+
 if (db.prepare('SELECT COUNT(*) AS n FROM products').get().n === 0) {
   const insert = db.prepare('INSERT INTO products(id, data, updated_at) VALUES (?, ?, ?)');
   const now = Date.now();
@@ -832,14 +847,36 @@ async function verifyTonOrder(order) {
     try { value = BigInt(inMsg.value || inMsg.amount || 0); } catch { continue; }
     if (value !== expectedNano) continue;
     if (String(extractComment(inMsg)).trim().toUpperCase() !== String(order.memo).trim().toUpperCase()) continue;
-    const hash = tx.hash || tx.transaction_id?.hash || String(utime);
-    const duplicate = db.prepare("SELECT id FROM orders WHERE id<>? AND json_extract(data, '$.txHash')=?").get(order.id, hash);
-    if (duplicate) continue;
-    order.status = 'paid';
-    order.paidAt = Date.now();
-    order.txHash = hash;
-    updateOrder(order);
-    return { ...order, verifiedByServer: true };
+    const hash = String(tx.hash || tx.transaction_id?.hash || String(utime));
+    // Claim and order transition are one SQLite transaction. BEGIN IMMEDIATE serializes
+    // concurrent verifiers; the unique hash prevents one chain transaction paying twice.
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      const existingClaim = db.prepare('SELECT order_id FROM payment_transaction_claims WHERE tx_hash=?').get(hash);
+      if (existingClaim) {
+        db.exec('ROLLBACK;');
+        if (existingClaim.order_id !== order.id) continue;
+        return { ...(getOrder(order.id) || order), verifiedByServer: true };
+      }
+      const paidAt = Date.now();
+      const nextOrder = { ...order, status: 'paid', paidAt, txHash: hash };
+      const changed = db.prepare(`UPDATE orders SET data=?
+        WHERE id=? AND json_extract(data, '$.status')='awaiting_payment'
+          AND (json_extract(data, '$.txHash') IS NULL OR json_extract(data, '$.txHash')='')`)
+        .run(JSON.stringify(nextOrder), order.id);
+      if (changed.changes !== 1) {
+        db.exec('ROLLBACK;');
+        return { ...(getOrder(order.id) || order), verifiedByServer: true };
+      }
+      db.prepare('INSERT INTO payment_transaction_claims(tx_hash,order_id,created_at) VALUES(?,?,?)')
+        .run(hash, order.id, paidAt);
+      db.exec('COMMIT;');
+      return { ...nextOrder, verifiedByServer: true };
+    } catch (error) {
+      try { db.exec('ROLLBACK;'); } catch {}
+      if (String(error?.code || '').startsWith('SQLITE_CONSTRAINT')) continue;
+      throw error;
+    }
   }
   return { ...order, verifiedByServer: true };
 }
