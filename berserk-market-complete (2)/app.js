@@ -617,6 +617,7 @@ function setupAccount() {
   });
   document.getElementById('accountLogoutBtn')?.addEventListener('click', logout);
   document.getElementById('securityRefreshBtn')?.addEventListener('click', loadSecuritySessions);
+  document.getElementById('securityEventsRefreshBtn')?.addEventListener('click', loadSecurityEvents);
   document.getElementById('securityRevokeOthersBtn')?.addEventListener('click', revokeOtherSecuritySessions);
   document.getElementById('securitySessionsList')?.addEventListener('click', handleSecuritySessionListClick);
   document.getElementById('accountLoginLockBtn')?.addEventListener('click', toggleAccountLoginLock);
@@ -651,6 +652,7 @@ function refreshAccountUI() {
   renderMyOrders();
   if (currentUser) {
     loadSecuritySessions();
+    loadSecurityEvents();
     loadAccountLoginLock();
     loadSessionRenewalStatus();
     loadTotpStatus();
@@ -661,6 +663,10 @@ function refreshAccountUI() {
     const securityStatus = document.getElementById('securitySessionsStatus');
     if (securityList) securityList.innerHTML = '';
     if (securityStatus) securityStatus.textContent = 'Войдите в аккаунт, чтобы просматривать устройства.';
+    const eventsList = document.getElementById('securityEventsList');
+    const eventsStatus = document.getElementById('securityEventsStatus');
+    if (eventsList) eventsList.innerHTML = '';
+    if (eventsStatus) eventsStatus.textContent = 'Войдите в аккаунт, чтобы просматривать историю безопасности.';
   }
 }
 
@@ -951,6 +957,30 @@ function renderSecuritySessions(data) {
   }).join('');
 }
 
+async function loadSecurityEvents() {
+  const list = document.getElementById('securityEventsList');
+  const status = document.getElementById('securityEventsStatus');
+  const button = document.getElementById('securityEventsRefreshBtn');
+  if (!list || !currentUser) return;
+  if (button) button.disabled = true;
+  if (status) status.textContent = 'Загружаем историю безопасности…';
+  try {
+    const data = await apiRequest('/api/auth/security-events');
+    const events = Array.isArray(data.events) ? data.events : [];
+    const labels = { account_registered: 'Аккаунт создан', login_succeeded: 'Успешный вход', login_succeeded_2fa: 'Успешный вход с 2FA', login_failed: 'Неудачная попытка входа', logout: 'Выход из аккаунта', session_revoked: 'Сессия завершена' };
+    if (status) status.textContent = events.length ? 'Последние события безопасности: ' + events.length : 'Событий пока нет.';
+    list.innerHTML = events.length ? events.map(event => {
+      const label = labels[event.type] || 'Событие безопасности';
+      const date = escapeHtml(formatSecurityDate(event.createdAt));
+      const agent = event.userAgent ? '<div style="color:var(--text-muted);font-size:.76rem;margin-top:3px;overflow-wrap:anywhere;">' + escapeHtml(event.userAgent) + '</div>' : '';
+      const fingerprint = event.ipFingerprint ? '<div style="color:var(--text-muted);font-size:.72rem;margin-top:3px;">Отпечаток IP: ' + escapeHtml(event.ipFingerprint) + '</div>' : '';
+      return '<article style="padding:10px 12px;border:1px solid var(--border, rgba(255,255,255,.1));border-radius:9px;"><strong>' + escapeHtml(label) + '</strong><div style="color:var(--text-muted);font-size:.78rem;margin-top:4px;">' + date + '</div>' + agent + fingerprint + '</article>';
+    }).join('') : '<p class="empty-state">История пока пуста.</p>';
+  } catch (error) {
+    if (status) status.textContent = error.message || 'Не удалось загрузить историю безопасности.';
+    list.innerHTML = '<p class="empty-state">Не удалось получить историю. Попробуйте обновить.</p>';
+  } finally { if (button) button.disabled = false; }
+}
 async function loadSecuritySessions() {
   const list = document.getElementById('securitySessionsList');
   const status = document.getElementById('securitySessionsStatus');
