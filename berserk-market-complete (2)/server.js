@@ -500,10 +500,12 @@ function sessionDetails(req) {
 function assignRootSessionIfMissing(userId) {
   const account = db.prepare('SELECT root_session_id FROM users WHERE id=?').get(userId);
   if (account?.root_session_id) return account.root_session_id;
-  const firstSession = db.prepare('SELECT id FROM sessions WHERE user_id=? AND revoked_at IS NULL AND expires_at>? ORDER BY created_at ASC,id ASC LIMIT 1')
-    .get(userId, Date.now());
-  if (!firstSession) return '';
-  db.prepare('UPDATE users SET root_session_id=? WHERE id=? AND root_session_id IS NULL').run(firstSession.id, userId);
+  const activeSessions = db.prepare('SELECT id FROM sessions WHERE user_id=? AND revoked_at IS NULL AND expires_at>? ORDER BY created_at ASC,id ASC')
+    .all(userId, Date.now());
+  // Never guess which legacy device should inherit root privileges. Only a sole active
+  // session can become root automatically; otherwise all existing sessions remain limited.
+  if (activeSessions.length !== 1) return '';
+  db.prepare('UPDATE users SET root_session_id=? WHERE id=? AND root_session_id IS NULL').run(activeSessions[0].id, userId);
   return db.prepare('SELECT root_session_id FROM users WHERE id=?').get(userId)?.root_session_id || '';
 }
 
