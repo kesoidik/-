@@ -874,7 +874,7 @@ async function verifyTonOrder(order) {
       return { ...nextOrder, verifiedByServer: true };
     } catch (error) {
       try { db.exec('ROLLBACK;'); } catch {}
-      if (String(error?.code || '').startsWith('SQLITE_CONSTRAINT')) continue;
+      if ((Number(error?.errcode) & 0xff) === 19) continue;
       throw error;
     }
   }
