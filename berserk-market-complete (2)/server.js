@@ -995,7 +995,7 @@ async function routeApi(req, res, url) {
     const token = String(method === 'POST' ? body.token || '' : url.searchParams.get('token') || '');
     if (!/^[A-Za-z0-9_-]{43}$/.test(token)) return emailVerificationPage(res, 400, 'Ссылка некорректна', 'Проверьте ссылку из письма или запросите новую.');
     const now = Date.now();
-    const pending = db.prepare('SELECT p.user_id,p.purpose,p.target_email,p.token_hash,p.expires_at,u.email AS old_email FROM pending_email_changes p JOIN users u ON u.id=p.user_id WHERE p.token_hash=? AND p.expires_at>?')
+    const pending = db.prepare('SELECT p.user_id,p.purpose,p.target_email,p.token_hash,p.expires_at,u.email AS old_email,u.backup_email AS old_backup_email FROM pending_email_changes p JOIN users u ON u.id=p.user_id WHERE p.token_hash=? AND p.expires_at>?')
       .get(hashToken(token), now);
     if (!pending) return emailVerificationPage(res, 410, 'Ссылка недействительна', 'Ссылка уже использована, истекла или была заменена новым запросом.');
     // Mail security scanners often prefetch links. A GET only displays a confirmation form;
@@ -1033,6 +1033,14 @@ async function routeApi(req, res, url) {
           text: 'Основной адрес вашего аккаунта Berserk Market был изменён после подтверждения нового адреса. Если это сделали не вы, немедленно войдите в аккаунт, завершите неизвестные сессии и смените пароль.'
         });
       } catch (error) { console.error('old email change alert failed:', error.code || error.message); }
+    } else if (pending.purpose === 'backup' && pending.old_backup_email) {
+      try {
+        await sendTransactionalEmail({
+          to: pending.old_backup_email,
+          subject: 'Изменён резервный email Berserk Market',
+          text: 'Резервный адрес вашего аккаунта Berserk Market был изменён после подтверждения нового адреса. Если это сделали не вы, войдите в аккаунт и проверьте настройки безопасности.'
+        });
+      } catch (error) { console.error('old backup email change alert failed:', error.code || error.message); }
     }
     return emailVerificationPage(res, 200, 'Email подтверждён', pending.purpose === 'primary' ? 'Новый основной адрес успешно установлен. Постоянный ID аккаунта, заказы и история сохранены.' : 'Резервный адрес успешно подтверждён.');
   }
