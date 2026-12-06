@@ -878,6 +878,7 @@ async function routeApi(req, res, url) {
       db.exec('COMMIT');
     } catch (error) { try { db.exec('ROLLBACK'); } catch {} throw error; }
     logSecurityEvent(req, user.id, 'passkey_revoked', { credentialId: credentialId.slice(0, 18) });
+    createSecurityNotification(user.id, 'passkey_revoked', 'Ключ доступа удалён', 'Один из ключей Windows Hello / FIDO2 был удалён из аккаунта.', { credentialIdPrefix: credentialId.slice(0, 18) });
     return sendJson(res, 200, { ok: true, message: 'Ключ доступа удалён.' });
   }
 
@@ -935,6 +936,7 @@ async function routeApi(req, res, url) {
       throw error;
     }
     logSecurityEvent(req, user.id, 'passkey_registered', { deviceType: info.credentialDeviceType || 'singleDevice', backedUp: Boolean(info.credentialBackedUp) });
+    createSecurityNotification(user.id, 'passkey_registered', 'Добавлен ключ доступа', 'В аккаунте зарегистрирован новый ключ Windows Hello / FIDO2.', { deviceType: info.credentialDeviceType || 'singleDevice', backedUp: Boolean(info.credentialBackedUp) });
     return sendJson(res, 201, { ok: true });
   }
 
@@ -976,6 +978,7 @@ async function routeApi(req, res, url) {
         revokedOtherSessions: true,
         proof: recoveryResult
       });
+      createSecurityNotification(user.id, 'passkeys_recovered', 'Ключи доступа восстановлены', 'Все прежние ключи доступа удалены, остальные активные сессии завершены. Зарегистрируйте новый ключ.', { removedPasskeys: Number(removed.changes || 0), revokedOtherSessions: true });
       return sendJson(res, 200, {
         ok: true,
         removedPasskeys: Number(removed.changes || 0),
@@ -1101,6 +1104,8 @@ async function routeApi(req, res, url) {
       db.exec('ROLLBACK');
       throw error;
     }
+    logSecurityEvent(req, user.id, 'totp_enabled');
+    createSecurityNotification(user.id, 'totp_enabled', 'Двухфакторная защита включена', 'Для входа и важных изменений теперь требуется дополнительный код 2FA. Сохраните резервные коды.');
     return sendJson(res, 200, { ok: true, enabled: true, recoveryCodes });
   }
   if (pathname === '/api/auth/2fa/disable' && method === 'POST') {
@@ -1114,6 +1119,8 @@ async function routeApi(req, res, url) {
     if (!consumeTotpOrRecoveryCode(user.id, body.code)) return sendJson(res, 401, { error: 'Неверный код 2FA или резервный код' });
     db.prepare('UPDATE users SET totp_secret_enc=NULL, totp_pending_secret_enc=NULL, totp_pending_expires_at=NULL, totp_enabled=0, totp_last_counter=-1 WHERE id=?').run(user.id);
     db.prepare('DELETE FROM totp_recovery_codes WHERE user_id=?').run(user.id);
+    logSecurityEvent(req, user.id, 'totp_disabled');
+    createSecurityNotification(user.id, 'totp_disabled', 'Двухфакторная защита отключена', '2FA отключена. Если это сделали не вы, немедленно защитите аккаунт и завершите неизвестные сессии.');
     return sendJson(res, 200, { ok: true, enabled: false });
   }
   // BERSERK_LOGIN_LOCK_V1: block only future logins for this account; existing sessions remain active.
@@ -1136,6 +1143,9 @@ async function routeApi(req, res, url) {
       return sendJson(res, 401, { error: 'Для изменения настройки требуется актуальный код 2FA или резервный код.' });
     }
     db.prepare('UPDATE users SET login_locked=? WHERE id=?').run(body.enabled ? 1 : 0, user.id);
+    const lockType = body.enabled ? 'login_lock_enabled' : 'login_lock_disabled';
+    logSecurityEvent(req, user.id, lockType);
+    createSecurityNotification(user.id, lockType, body.enabled ? 'Новые входы запрещены' : 'Новые входы разрешены', body.enabled ? 'Для аккаунта включён запрет новых входов. Уже открытые сессии продолжают работать.' : 'Для аккаунта снова разрешены новые входы.');
     return sendJson(res, 200, { ok: true, loginLocked: body.enabled });
   }
 // BERSERK_SESSION_MANAGEMENT_V1: authenticated device/session management.
