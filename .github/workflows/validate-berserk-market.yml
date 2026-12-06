@@ -46,6 +46,10 @@ jobs:
               test "$status" = "401"
               status=$(curl --silent --output /dev/null --write-out '%{http_code}' --request PUT --header 'Content-Type: application/json' --data '{}' http://127.0.0.1:3000/api/auth/profile)
               test "$status" = "401"
+              status=$(curl --silent --output /dev/null --write-out '%{http_code}' --request POST --header 'Content-Type: application/json' --data '{}' http://127.0.0.1:3000/api/auth/email-change)
+              test "$status" = "401"
+              status=$(curl --silent --output /dev/null --write-out '%{http_code}' 'http://127.0.0.1:3000/api/auth/email/verify?token=invalid')
+              test "$status" = "400"
               status=$(curl --silent --output /dev/null --write-out '%{http_code}' http://127.0.0.1:3000/api/auth/security-notifications)
               test "$status" = "401"
               status=$(curl --silent --output /dev/null --write-out '%{http_code}' --request POST http://127.0.0.1:3000/api/auth/security-notifications/read-all)
