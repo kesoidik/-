@@ -77,6 +77,22 @@ db.exec(`
   );
   CREATE INDEX IF NOT EXISTS idx_orders_user_id ON orders(user_id);
   CREATE INDEX IF NOT EXISTS idx_orders_guest_token_hash ON orders(guest_token_hash);
+  CREATE TABLE IF NOT EXISTS order_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    order_id TEXT NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+    actor_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    actor_type TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    from_status TEXT,
+    to_status TEXT,
+    details TEXT NOT NULL DEFAULT '{}',
+    created_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_order_events_order_id ON order_events(order_id, id);
+  CREATE TRIGGER IF NOT EXISTS order_events_no_update
+    BEFORE UPDATE ON order_events BEGIN SELECT RAISE(ABORT, 'order events are immutable'); END;
+  CREATE TRIGGER IF NOT EXISTS order_events_no_delete
+    BEFORE DELETE ON order_events BEGIN SELECT RAISE(ABORT, 'order events are immutable'); END;
   CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -780,17 +796,43 @@ function getOrder(id) {
   if (!row) return null;
   return { ...JSON.parse(row.data), buyerEmail: row.buyer_email || '' };
 }
-function saveOrder(order, userId, guestHash = null) {
-  db.prepare('INSERT INTO orders(id,user_id,guest_token_hash,data,created_at) VALUES(?,?,?,?,?)')
-    .run(order.id, userId || null, guestHash || null, JSON.stringify(order), order.createdAt);
+function appendOrderEvent(orderId, actorUserId, actorType, eventType, fromStatus, toStatus, details = {}, createdAt = Date.now()) {
+  db.prepare(`INSERT INTO order_events(order_id,actor_user_id,actor_type,event_type,from_status,to_status,details,created_at)
+    VALUES(?,?,?,?,?,?,?,?)`)
+    .run(orderId, actorUserId || null, actorType, eventType, fromStatus || null, toStatus || null, JSON.stringify(details), createdAt);
 }
-function transitionOrder(order, expectedStatus, nextStatus, timestampField = '') {
+function saveOrder(order, userId, guestHash = null) {
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    db.prepare('INSERT INTO orders(id,user_id,guest_token_hash,data,created_at) VALUES(?,?,?,?,?)')
+      .run(order.id, userId || null, guestHash || null, JSON.stringify(order), order.createdAt);
+    appendOrderEvent(order.id, userId, userId ? 'user' : 'guest', 'created', null, order.status,
+      { type: order.type, productId: order.productId || null }, order.createdAt);
+    db.exec('COMMIT;');
+  } catch (error) {
+    try { db.exec('ROLLBACK;'); } catch {}
+    throw error;
+  }
+}
+function transitionOrder(order, expectedStatus, nextStatus, timestampField = '', actorUserId = null, actorType = 'system', details = {}) {
   const nextOrder = { ...order, status: nextStatus };
   if (timestampField) nextOrder[timestampField] = Date.now();
-  const result = db.prepare(`UPDATE orders SET data=?
-    WHERE id=? AND json_extract(data, '$.status')=?`)
-    .run(JSON.stringify(nextOrder), order.id, expectedStatus);
-  return result.changes === 1 ? nextOrder : null;
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    const result = db.prepare(`UPDATE orders SET data=?
+      WHERE id=? AND json_extract(data, '$.status')=?`)
+      .run(JSON.stringify(nextOrder), order.id, expectedStatus);
+    if (result.changes !== 1) {
+      db.exec('ROLLBACK;');
+      return null;
+    }
+    appendOrderEvent(order.id, actorUserId, actorType, nextStatus, expectedStatus, nextStatus, details);
+    db.exec('COMMIT;');
+    return nextOrder;
+  } catch (error) {
+    try { db.exec('ROLLBACK;'); } catch {}
+    throw error;
+  }
 }
 function orderBelongsTo(orderId, user, guestHash = '') {
   const row = db.prepare('SELECT user_id, guest_token_hash FROM orders WHERE id=?').get(orderId);
@@ -875,6 +917,8 @@ async function verifyTonOrder(order) {
       }
       db.prepare('INSERT INTO payment_transaction_claims(tx_hash,order_id,created_at) VALUES(?,?,?)')
         .run(hash, order.id, paidAt);
+      appendOrderEvent(order.id, null, 'system', 'paid', 'awaiting_payment', 'paid',
+        { txHash: hash, verifiedBy: 'tonapi' }, paidAt);
       db.exec('COMMIT;');
       return { ...nextOrder, verifiedByServer: true };
     } catch (error) {
@@ -2024,6 +2068,13 @@ async function routeApi(req, res, url) {
     if (!order) return sendJson(res, 404, { error: 'Заказ не найден' });
     if (!orderBelongsTo(orderId, user, guestTokenHash(req))) return sendJson(res, 403, { error: 'Нет доступа к этому заказу' });
     if (method === 'GET' && !action) return sendJson(res, 200, { order });
+    if (method === 'GET' && action === 'history') {
+      const events = db.prepare(`SELECT id, actor_user_id AS actorUserId, actor_type AS actorType,
+        event_type AS eventType, from_status AS fromStatus, to_status AS toStatus, details, created_at AS createdAt
+        FROM order_events WHERE order_id=? ORDER BY id ASC LIMIT 500`).all(orderId)
+        .map(event => ({ ...event, details: (() => { try { return JSON.parse(event.details); } catch { return {}; } })() }));
+      return sendJson(res, 200, { events });
+    }
     if (method === 'POST' && action === 'check-payment') {
       if (!['usdt', 'crypto_product'].includes(order.type) || !['awaiting_payment', 'paid', 'usdt_sent'].includes(order.status)) return sendJson(res, 409, { error: 'Для этого заказа проверка TON не применяется' });
       checkRateLimit(req, `toncheck-${orderId}`, 12, 60_000);
@@ -2037,21 +2088,21 @@ async function routeApi(req, res, url) {
     if (method === 'POST' && action === 'complete') {
       requireAdmin(user);
       if (order.type !== 'service' || order.status !== 'new') return sendJson(res, 409, { error: 'Эту заявку нельзя завершить в текущем статусе' });
-      const completedOrder = transitionOrder(order, 'new', 'completed', 'fulfilledAt');
+      const completedOrder = transitionOrder(order, 'new', 'completed', 'fulfilledAt', user.id, 'admin');
       if (!completedOrder) return sendJson(res, 409, { error: 'Статус заявки уже изменился' });
       return sendJson(res, 200, { order: completedOrder });
     }
     if (method === 'POST' && action === 'fulfill') {
       requireAdmin(user);
       if (order.status !== 'paid') return sendJson(res, 409, { error: 'Сначала необходимо подтвердить оплату' });
-      const fulfilledOrder = transitionOrder(order, 'paid', 'usdt_sent', 'fulfilledAt');
+      const fulfilledOrder = transitionOrder(order, 'paid', 'usdt_sent', 'fulfilledAt', user.id, 'admin');
       if (!fulfilledOrder) return sendJson(res, 409, { error: 'Статус заказа уже изменился' });
       return sendJson(res, 200, { order: fulfilledOrder });
     }
     if (method === 'PATCH' && !action) {
       const body = await readBody(req, 16_000);
       if (body.status === 'cancelled' && order.status === 'awaiting_payment') {
-        const cancelledOrder = transitionOrder(order, 'awaiting_payment', 'cancelled');
+        const cancelledOrder = transitionOrder(order, 'awaiting_payment', 'cancelled', '', user?.id || null, user ? 'user' : 'guest');
         if (!cancelledOrder) return sendJson(res, 409, { error: 'Статус заказа уже изменился; обновите страницу' });
         return sendJson(res, 200, { order: cancelledOrder });
       }
