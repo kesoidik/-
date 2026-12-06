@@ -1,0 +1,390 @@
+﻿16:10 04.12.2026<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Berserk Market — Маркетплейс</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Orbitron:wght@500;700&display=swap" rel="stylesheet">
+</head>
+<body>
+  <!-- Live Video Background — full body visible -->
+  <div class="bg-wrapper">
+    <video class="bg-video" id="bgVideo" autoplay muted loop playsinline preload="auto" disablepictureinpicture poster="assets/berserker-bg.webp">
+      <source src="assets/berserker-bg.webm" type="video/webm">
+    </video>
+  </div>
+
+  <!-- Header: logo left, search + nav right (no solid bar over head) -->
+  <header class="header">
+    <div class="container header-inner">
+      <div class="logo">
+        <span class="logo-icon">⚔</span>
+        <span class="logo-text">BERSERK<span>MARKET</span></span>
+      </div>
+      <div class="header-right">
+        <div class="search-box">
+          <input type="text" id="searchInput" placeholder="Поиск товаров...">
+          <span class="search-icon">🔍</span>
+        </div>
+        <nav class="nav">
+          <a href="#" class="nav-link active" data-page="home">Каталог</a>
+          <a href="#" class="nav-link" data-page="account" id="accountNav">Войти</a>
+          <a href="#" class="nav-link" data-page="admin" id="adminNav" style="display:none;">Админ-панель</a>
+          <a href="#" class="nav-link" id="contactLinksNav">Связь</a>
+        </nav>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Content -->
+  <main class="main">
+    <!-- HOME / CATALOG -->
+    <section id="page-home" class="page active">
+      <div class="container">
+        <div class="hero">
+          <h1>Маркетплейс цифровых товаров</h1>
+          <p>Эксклюзивные предметы, ключи, аккаунты и многое другое</p>
+        </div>
+
+        <div class="filters">
+          <button class="filter-btn active" data-category="all">Все</button>
+          <button class="filter-btn" data-category="games">Игры</button>
+          <button class="filter-btn" data-category="accounts">Аккаунты</button>
+          <button class="filter-btn" data-category="keys">Ключи</button>
+          <button class="filter-btn" data-category="other">Другое</button>
+          <button class="filter-btn" data-category="telegram">Telegram</button>
+          <button class="filter-btn" data-category="crypto">Крипто</button>
+        </div>
+
+        <div class="products-grid" id="productsGrid">
+          <!-- Products injected by JS -->
+        </div>
+
+        <div class="empty-state" id="emptyState" style="display:none;">
+          <p>Товаров пока нет. Зайдите в админ-панель и создайте первое объявление.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ACCOUNT / AUTH -->
+    <section id="page-account" class="page">
+      <div class="container" style="max-width:760px;">
+        <div id="authPanel" class="login-card glass" style="margin:7vh auto 0;max-width:460px;">
+          <h2 id="authTitle">Вход в аккаунт</h2>
+          <p style="color:var(--text-muted);margin:10px 0 18px;">Войдите или создайте аккаунт, чтобы отслеживать историю своих заказов. Покупки также доступны без регистрации.</p>
+          <form id="authForm">
+            <div class="form-group" style="margin-bottom:12px;">
+              <label for="authEmail">Email</label>
+              <input type="email" id="authEmail" required maxlength="254" autocomplete="email" placeholder="you@example.com">
+            </div>
+            <div class="form-group" style="margin-bottom:14px;">
+              <label for="authPassword">Пароль</label>
+              <input type="password" id="authPassword" required minlength="10" maxlength="200" autocomplete="current-password" placeholder="Введите пароль">
+            </div>
+            <button type="submit" id="authSubmitBtn" class="btn btn-primary" style="width:100%;">Войти</button>
+          </form>
+          <button type="button" id="authModeToggle" class="btn btn-outline" style="width:100%;margin-top:12px;">Нет аккаунта? Зарегистрироваться</button>
+        </div>
+        <div id="accountDashboard" class="glass" style="display:none;padding:22px;border-radius:14px;margin-top:5vh;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+            <div><h2 style="margin-bottom:6px;">Мой аккаунт</h2><div id="accountEmail" style="color:var(--text-muted);"></div><div id="accountStableId" style="font-family:monospace;font-size:.82rem;color:var(--text-muted);margin-top:5px;"></div><div id="accountRole" style="color:var(--accent);font-size:.85rem;margin-top:5px;"></div></div>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+              <button id="accountLogoutBtn" class="btn btn-outline">Выйти</button>
+            </div>
+          </div>
+          <!-- BERSERK_SECURITY_UI_V1 -->
+          <section id="accountSecurityPanel" style="margin-top:26px;padding-top:22px;border-top:1px solid var(--border, rgba(255,255,255,.12));">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;">
+              <div>
+                <h3 style="margin:0 0 6px;">Безопасность аккаунта</h3>
+                <p style="color:var(--text-muted);font-size:.88rem;margin:0;">Устройства, на которых выполнен вход в ваш Berserk Market.</p>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <button type="button" id="securityRefreshBtn" class="btn btn-outline">Обновить</button>
+                <button type="button" id="securityRevokeOthersBtn" class="btn btn-outline">Завершить остальные</button>
+              </div>
+            </div>
+            <div id="accountLoginLockBox" style="display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;margin:16px 0;padding:14px;border:1px solid var(--border);border-radius:10px;background:rgba(255,255,255,.035);">
+              <div style="min-width:220px;flex:1;">
+                <strong>Запретить новые входы</strong>
+                <p id="accountLoginLockStatus" style="color:var(--text-muted);font-size:.82rem;margin:5px 0 0;">Загрузка настройки…</p>
+                <p style="color:var(--text-muted);font-size:.76rem;margin:5px 0 0;">Уже открытые сессии продолжат работать. Оставьте хотя бы одну активную сессию, чтобы при необходимости снять запрет.</p>
+              </div>
+              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                <input id="accountLoginLockPassword" type="password" autocomplete="current-password" placeholder="Текущий пароль" style="max-width:190px;padding:9px 11px;background:rgba(255,255,255,.06);border:1px solid var(--border);border-radius:8px;color:var(--text);">
+                <input id="accountLoginLockTotpCode" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="Код 2FA, если включена" style="max-width:190px;padding:9px 11px;background:rgba(255,255,255,.06);border:1px solid var(--border);border-radius:8px;color:var(--text);">
+                <button type="button" id="accountLoginLockBtn" class="btn btn-outline">Загрузка…</button>
+              </div>
+            </div>
+            <div id="accountTotpBox" style="margin:16px 0;padding:14px;border:1px solid var(--border);border-radius:10px;background:rgba(255,255,255,.035);">
+              <strong>Двухфакторная аутентификация (2FA)</strong>
+              <p id="accountTotpStatus" role="status" aria-live="polite" style="color:var(--text-muted);font-size:.82rem;margin:6px 0 12px;">Загрузка состояния 2FA…</p>
+              <div id="accountTotpSetupControls" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                <input id="accountTotpPassword" type="password" autocomplete="current-password" placeholder="Текущий пароль для настройки" style="max-width:250px;padding:9px 11px;background:rgba(255,255,255,.06);border:1px solid var(--border);border-radius:8px;color:var(--text);">
+                <button type="button" id="accountTotpSetupBtn" class="btn btn-outline">Настроить 2FA</button>
+              </div>
+              <div id="accountTotpPending" style="display:none;margin-top:12px;padding:12px;border:1px dashed var(--border);border-radius:8px;">
+                <p style="font-size:.85rem;color:var(--text-muted);margin-bottom:8px;">В приложении Aegis, 2FAS или Google Authenticator добавьте аккаунт вручную: тип TOTP, 6 цифр, период 30 секунд. Секрет показывается только на этом экране.</p>
+                <p style="font-size:.78rem;color:var(--text-muted);margin-bottom:5px;">Секретный ключ</p>
+                <code id="accountTotpSecret" style="display:block;overflow-wrap:anywhere;user-select:all;padding:10px;background:rgba(0,0,0,.25);border-radius:6px;"></code>
+                <p style="font-size:.78rem;color:var(--text-muted);margin:10px 0 5px;">Код из приложения для подтверждения</p>
+                <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                  <input id="accountTotpConfirmCode" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="000000" style="max-width:150px;padding:9px 11px;background:rgba(255,255,255,.06);border:1px solid var(--border);border-radius:8px;color:var(--text);">
+                  <button type="button" id="accountTotpConfirmBtn" class="btn btn-primary">Подтвердить и включить</button>
+                </div>
+              </div>
+              <div id="accountTotpRecoveryBox" style="display:none;margin-top:12px;padding:12px;border:1px solid rgba(46,204,113,.35);border-radius:8px;">
+                <strong>Резервные коды — показываются только один раз</strong>
+                <p style="font-size:.82rem;color:var(--text-muted);margin:6px 0;">Сохраните их в безопасном месте. Каждый код можно использовать только один раз.</p>
+                <pre id="accountTotpRecoveryCodes" style="white-space:pre-wrap;overflow-wrap:anywhere;padding:10px;background:rgba(0,0,0,.25);border-radius:6px;"></pre>
+                <button type="button" id="accountTotpRecoveryCloseBtn" class="btn btn-outline">Я сохранил коды</button>
+              </div>
+              <div id="accountTotpDisableControls" style="display:none;margin-top:12px;gap:8px;align-items:center;flex-wrap:wrap;">
+                <input id="accountTotpDisablePassword" type="password" autocomplete="current-password" placeholder="Текущий пароль" style="max-width:190px;padding:9px 11px;background:rgba(255,255,255,.06);border:1px solid var(--border);border-radius:8px;color:var(--text);">
+                <input id="accountTotpDisableCode" type="text" autocomplete="one-time-code" placeholder="Код 2FA / резервный код" style="max-width:230px;padding:9px 11px;background:rgba(255,255,255,.06);border:1px solid var(--border);border-radius:8px;color:var(--text);">
+                <button type="button" id="accountTotpDisableBtn" class="btn btn-outline">Отключить 2FA</button>
+              </div>
+            </div>            <div id="sessionRenewalBox"            <div id="sessionRenewalBox" style="display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;margin:16px 0;padding:14px;border:1px solid var(--border);border-radius:10px;background:rgba(255,255,255,.035);">
+              <div style="min-width:220px;flex:1;">
+                <strong>Срок действия текущей сессии</strong>
+                <p id="sessionRenewalStatus" role="status" aria-live="polite" style="color:var(--text-muted);font-size:.82rem;margin:5px 0 0;">Загрузка срока действия…</p>
+                <p style="color:var(--text-muted);font-size:.76rem;margin:5px 0 0;">Продление сохраняет ID сессии и первоначальную дату входа. Ограничения безопасности 2 часа и 7 дней не сбрасываются.</p>
+              </div>
+              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                <input id="sessionRenewalPassword" type="password" autocomplete="current-password" placeholder="Текущий пароль" style="max-width:190px;padding:9px 11px;background:rgba(255,255,255,.06);border:1px solid var(--border);border-radius:8px;color:var(--text);">
+                <input id="sessionRenewalTotpCode" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="Код 2FA, если включена" style="max-width:190px;padding:9px 11px;background:rgba(255,255,255,.06);border:1px solid var(--border);border-radius:8px;color:var(--text);">
+                <button type="button" id="sessionRenewalBtn" class="btn btn-outline">Продлить на 30 дней</button>
+              </div>
+            </div>            <p id="securitySessionsStatus" role="status" aria-live="polite" style="color:var(--text-muted);font-size:.82rem;margin:12px 0;">Загрузка списка устройств…</p>
+            <div id="securitySessionsList" style="display:grid;gap:10px;"></div>
+          </section>
+          <h3 style="margin:24px 0 12px;">Мои заказы</h3>
+          <div id="myOrdersList"><p class="empty-state">Заказов пока нет.</p></div>
+          <p style="color:var(--text-muted);font-size:.8rem;margin-top:14px;">Заказы и профиль хранятся на сервере и не исчезают при закрытии браузера.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ADMIN PANEL -->
+    <section id="page-admin" class="page">
+      <div class="container">
+        <div id="adminLogin" style="display:none;"></div>
+
+        <!-- Dashboard -->
+        <div id="adminDashboard" style="display:none;">
+          <div class="admin-header">
+            <h2>Панель управления</h2>
+            <button id="logoutBtn" class="btn btn-outline">Выйти</button>
+          </div>
+
+          <!-- Stats -->
+          <div class="stats-row">
+            <div class="stat-card glass">
+              <div class="stat-value" id="statTotal">0</div>
+              <div class="stat-label">Всего товаров</div>
+            </div>
+            <div class="stat-card glass">
+              <div class="stat-value" id="statActive">0</div>
+              <div class="stat-label">Активных</div>
+            </div>
+            <div class="stat-card glass">
+              <div class="stat-value" id="statValue">0 ₽</div>
+              <div class="stat-label">Общая стоимость</div>
+            </div>
+          </div>
+
+
+          <!-- TON payment settings -->
+          <div class="admin-settings glass" id="tonSettingsBox" style="margin-bottom:20px;padding:18px 20px;">
+            <h3 style="margin:0 0 8px;font-size:1.05rem;">Оплата в TON</h3>
+            <p style="color:var(--text-muted);font-size:0.9rem;margin-bottom:12px;">Постоянный адрес для всех заказов (сеть TON). Можно сменить, если потеряете доступ к кошельку.</p>
+            <div class="form-group" style="margin-bottom:10px;">
+              <label>Адрес TON-кошелька</label>
+              <input type="text" id="tonPaymentAddress" spellcheck="false" autocomplete="off" style="width:100%;font-family:monospace;font-size:0.85rem;">
+            </div>
+            <button type="button" id="saveTonAddressBtn" class="btn btn-primary">Сохранить адрес</button>
+            <span id="tonAddressSaved" style="margin-left:10px;color:var(--success);display:none;font-size:0.9rem;">Сохранено</span>
+          </div>
+          <!-- Actions -->
+          <div class="admin-actions">
+            <button id="btnNewProduct" class="btn btn-primary">+ Создать объявление</button>
+            <button id="btnExport" class="btn btn-outline">Экспорт JSON</button>
+            <button id="btnImport" class="btn btn-outline">Импорт JSON</button>
+            <input type="file" id="importFile" accept=".json" style="display:none;">
+          </div>
+
+          <!-- Product Form (Create / Edit) -->
+          <div id="productFormWrap" class="product-form-wrap glass" style="display:none;">
+            <h3 id="formTitle">Новое объявление</h3>
+            <form id="productForm">
+              <input type="hidden" id="productId">
+              <div class="form-row">
+                <div class="form-group">
+                  <label>Название *</label>
+                  <input type="text" id="productTitle" required placeholder="Например: CS2 Prime Status">
+                </div>
+                <div class="form-group">
+                  <label>Цена (₽) *</label>
+                  <input type="number" id="productPrice" required min="0" step="1" placeholder="1500">
+                </div>
+                <div class="form-group">
+                  <label>Цена (TON)</label>
+                  <input type="number" id="productPriceTon" min="0" step="0.01" placeholder="например 2.5">
+                </div>
+              </div>
+              <div class="form-row">
+                <div class="form-group">
+                  <label>Категория</label>
+                  <select id="productCategory">
+                    <option value="games">Игры</option>
+                    <option value="accounts">Аккаунты</option>
+                    <option value="keys">Ключи</option>
+                    <option value="telegram">Telegram</option>
+                    <option value="crypto">Крипто</option>
+                    <option value="other">Другое</option>
+                  </select>
+                </div>
+                <div class="form-group">
+                  <label>Статус</label>
+                  <select id="productActive">
+                    <option value="true">Активен</option>
+                    <option value="false">Скрыт</option>
+                  </select>
+                </div>
+              </div>
+              <div class="form-group" id="cryptoNetworksGroup" style="display:none;padding:14px;border:1px solid var(--border);border-radius:10px;background:rgba(255,255,255,0.03);">
+                <label style="display:block;margin-bottom:8px;">Доступные сети для крипто-объявления *</label>
+                <div style="display:flex;flex-wrap:wrap;gap:8px 14px;">
+                  <label class="crypto-network-choice"><input type="checkbox" name="cryptoNetwork" value="SOL"> Solana (SOL)</label>
+                  <label class="crypto-network-choice"><input type="checkbox" name="cryptoNetwork" value="ETH"> Ethereum (ETH)</label>
+                  <label class="crypto-network-choice"><input type="checkbox" name="cryptoNetwork" value="BNB"> BNB Smart Chain (BNB)</label>
+                  <label class="crypto-network-choice"><input type="checkbox" name="cryptoNetwork" value="TRX"> TRON (TRX)</label>
+                  <label class="crypto-network-choice"><input type="checkbox" name="cryptoNetwork" value="TON"> TON</label>
+                  <label class="crypto-network-choice"><input type="checkbox" name="cryptoNetwork" value="BASE"> Base</label>
+                </div>
+                <p class="form-hint" style="margin:8px 0 0;">Покупатель сможет выбрать только отмеченные сети. Адрес будет проверяться по формату выбранной сети.</p>
+              </div>
+<div id="cryptoExchangeSettings" style="display:none;padding:14px;margin-bottom:14px;border:1px solid var(--border);border-radius:10px;background:rgba(255,255,255,0.03);">
+  <label style="display:flex;align-items:center;gap:8px;margin-bottom:12px;">
+    <input type="checkbox" id="exchangeEnabled">
+    <strong>Включить калькулятор обмена TON ↔ USDT</strong>
+  </label>
+
+  <div class="form-row">
+    <div class="form-group">
+      <label>Минимум USDT</label>
+      <input type="number" id="exchangeMinUsd" min="1" step="1" value="500">
+    </div>
+    <div class="form-group">
+      <label>Базовая оплата TON</label>
+      <input type="number" id="exchangeBaseTon" min="0" step="0.01" value="2.5">
+    </div>
+    <div class="form-group">
+      <label>TON за каждый 1 USDT</label>
+      <input type="number" id="exchangeRateTon" min="0.000001" step="0.000001" value="0.005">
+    </div>
+  </div>
+
+  <p class="form-hint">Формула: базовая оплата TON + сумма USDT × курс TON. Настройки сохраняются отдельно для каждого объявления.</p>
+</div>
+              <div class="form-group">
+                <label>Описание</label>
+                <textarea id="productDesc" rows="3" placeholder="Подробное описание товара..."></textarea>
+              </div>
+              <div class="form-group">
+                <label>Фото товара</label>
+                <div class="image-upload-area">
+                  <div class="image-preview" id="imagePreview">
+                    <span class="preview-placeholder">📷</span>
+                  </div>
+                  <div class="image-upload-controls">
+                    <label class="btn btn-outline btn-upload">
+                      Выбрать фото
+                      <input type="file" id="productImageFile" accept="image/*" hidden>
+                    </label>
+                    <button type="button" class="btn btn-outline" id="clearImageBtn" style="display:none;">Удалить фото</button>
+                    <input type="url" id="productImage" placeholder="или вставьте URL картинки" class="image-url-input">
+                  </div>
+                </div>
+                <p class="form-hint">Рекомендуется квадратное фото до 1 МБ. Можно загрузить файл или указать ссылку.</p>
+              </div>
+              <div class="form-actions">
+                <button type="submit" class="btn btn-primary" id="saveProductBtn">Сохранить</button>
+                <button type="button" class="btn btn-outline" id="cancelFormBtn">Отмена</button>
+              </div>
+            </form>
+          </div>
+
+          <!-- Orders (USDT / TON) -->
+          <div class="admin-table-wrap glass" style="margin-bottom:20px;">
+            <h3 style="margin:0 0 12px;">Заказы покупателей</h3>
+            <p style="color:var(--text-muted);font-size:0.9rem;margin-bottom:12px;">Здесь появляются заявки на Stars, Premium и обычные товары, а также крипто-заказы с оплатой TON. Все записи сохраняются в общей базе сервера.</p>
+            <p style="color:#f5d9a0;font-size:0.85rem;margin:-4px 0 12px;">Статус «Оплачен» устанавливается сервером после проверки точной суммы и уникального MEMO через TON API.</p>
+            <table class="admin-table">
+              <thead>
+                <tr>
+                  <th>ID</th>
+                  <th>Товар / сумма</th>
+                  <th>Сеть</th>
+                  <th>Кошелёк</th>
+                  <th>Сумма</th>
+                  <th>Статус</th>
+                  <th>Действия</th>
+                </tr>
+              </thead>
+              <tbody id="ordersTableBody"></tbody>
+            </table>
+            <div id="ordersEmpty" class="empty-state" style="display:none;">Заказов пока нет.</div>
+          </div>
+
+          <!-- Products Table -->
+          <div class="admin-table-wrap glass">
+            <table class="admin-table">
+              <thead>
+                <tr>
+                  <th>ID</th>
+                  <th>Название</th>
+                  <th>Категория</th>
+                  <th>Цена</th>
+                  <th>Статус</th>
+                  <th>Действия</th>
+                </tr>
+              </thead>
+              <tbody id="adminTableBody">
+                <!-- rows by JS -->
+              </tbody>
+            </table>
+            <div id="adminEmpty" class="empty-state" style="display:none;">Нет товаров. Создайте первое объявление.</div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Product Modal (view) -->
+  <div id="productModal" class="modal">
+    <div class="modal-content glass">
+      <button class="modal-close" id="modalClose">&times;</button>
+      <div class="modal-body" id="modalBody"></div>
+    </div>
+  </div>
+
+  <!-- Contact links popup -->
+  <div id="contactLinksModal" class="modal">
+    <div class="modal-content glass" style="max-width:520px;">
+      <button class="modal-close" id="contactLinksClose">&times;</button>
+      <h2 style="margin:0 0 6px;font-family:'Orbitron',sans-serif;">Связь</h2>
+      <p style="color:var(--text-muted);margin:0 0 16px;">Выберите удобный способ связаться с владельцем</p>
+      <div id="contactLinksList"></div>
+      <div style="text-align:center;color:var(--text-muted);font-size:.78rem;margin-top:18px;">BERSERK MARKET · полезные ссылки</div>
+    </div>
+  </div>
+
+  <!-- Toast -->
+  <div id="toast" class="toast"></div>
+
+  <script src="app.js?v=20261204-complete-local-release1"></script>
+</body>
+</html>

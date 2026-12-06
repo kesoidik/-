@@ -1,0 +1,780 @@
+'use strict';
+
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const { DatabaseSync } = require('node:sqlite');
+
+// Tiny .env reader (no extra runtime dependencies required).
+const ENV_PATH = path.join(__dirname, '.env');
+if (fs.existsSync(ENV_PATH)) {
+  for (const rawLine of fs.readFileSync(ENV_PATH, 'utf8').split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    const index = line.indexOf('=');
+    if (index < 1) continue;
+    const key = line.slice(0, index).trim();
+    const value = line.slice(index + 1).trim().replace(/^([\"'])(.*)\1$/, '$2');
+    if (!process.env[key]) process.env[key] = value;
+  }
+}
+
+const PORT = Number(process.env.PORT || 3000);
+const HOST = process.env.HOST || '127.0.0.1';
+const OWNER_EMAIL = String(process.env.OWNER_EMAIL || '').trim().toLowerCase();
+const OWNER_PASSWORD = String(process.env.OWNER_PASSWORD || '');
+const SESSION_DAYS = 30;
+const ROOT = __dirname;
+const DATA_DIR = path.join(ROOT, 'data');
+fs.mkdirSync(DATA_DIR, { recursive: true });
+
+const DEFAULT_TON_ADDRESS = 'UQAk6xAouiQGBkqE1t5roCbOQ8rMsomlhl9ekKQiTkpjn2Oy';
+const NETWORKS = ['SOL', 'ETH', 'BNB', 'TRX', 'TON', 'BASE'];
+const DEFAULT_PRODUCTS = [
+  { id: 1, title: 'CS2 Prime Status Account', price: 1890, category: 'accounts', description: 'Полный прайм-статус, 5+ лет, чистая история. Мгновенная доставка после оплаты.', image: '', active: true },
+  { id: 2, title: 'Steam Gift — Elden Ring', price: 2499, category: 'games', description: 'Лицензионный ключ Elden Ring (Steam). Регион: Россия + СНГ.', image: '', active: true },
+  { id: 3, title: 'Discord Nitro 1 месяц', price: 399, category: 'keys', description: 'Подарочный код Discord Nitro Classic на 1 месяц.', image: '', active: true },
+  { id: 4, title: 'Valorant VP 5350', price: 3200, category: 'other', description: 'Пополнение Valorant Points на аккаунт. Безопасно, через официальный магазин.', image: '', active: true },
+  { id: 5, title: 'Telegram Stars', price: 1.5, category: 'telegram', description: 'Подарочные Telegram Stars. Укажите количество и username получателя.', image: '', active: true, special: 'stars' },
+  { id: 6, title: 'Telegram Premium', price: 1290, category: 'telegram', description: 'Подписка Telegram Premium. Выберите срок: 3, 6, 12 или 24 месяца.', image: '', active: true, special: 'premium' },
+  { id: 7, title: 'USDT', price: 0, priceTon: 5, category: 'crypto', description: 'Покупка USDT от $500. Чем больше сумма — тем выгоднее курс в TON.', image: '', active: true, networks: [...NETWORKS], special: 'usdt' }
+];
+
+const db = new DatabaseSync(path.join(DATA_DIR, 'berserk-market.sqlite'));
+db.exec(`
+  PRAGMA journal_mode = WAL;
+  PRAGMA foreign_keys = ON;
+  CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    email TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'customer',
+    created_at INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS sessions (
+    token_hash TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    expires_at INTEGER NOT NULL,
+    created_at INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS products (
+    id INTEGER PRIMARY KEY,
+    data TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS orders (
+    id TEXT PRIMARY KEY,
+    user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    guest_token_hash TEXT,
+    data TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_orders_user_id ON orders(user_id);
+  CREATE INDEX IF NOT EXISTS idx_orders_guest_token_hash ON orders(guest_token_hash);
+  CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  );
+`);
+
+// BERSERK_SESSION_MANAGEMENT_V1: extend sessions without deleting existing rows.
+const sessionColumnNames = new Set(db.prepare('PRAGMA table_info(sessions)').all().map(column => column.name));
+const sessionColumnDefinitions = [
+  ['id', 'TEXT'],
+  ['device_name', "TEXT NOT NULL DEFAULT 'Unknown device'"],
+  ['user_agent', "TEXT NOT NULL DEFAULT ''"],
+  ['ip_address', "TEXT NOT NULL DEFAULT ''"],
+  ['last_seen_at', 'INTEGER'],
+  ['revoked_at', 'INTEGER']
+];
+for (const [columnName, definition] of sessionColumnDefinitions) {
+  if (!sessionColumnNames.has(columnName)) {
+    db.exec('ALTER TABLE sessions ADD COLUMN ' + columnName + ' ' + definition);
+  }
+}
+const sessionsNeedingId = db.prepare("SELECT token_hash, created_at FROM sessions WHERE id IS NULL OR id = ''").all();
+const assignLegacySessionId = db.prepare('UPDATE sessions SET id=?, last_seen_at=COALESCE(last_seen_at, created_at) WHERE token_hash=?');
+for (const row of sessionsNeedingId) assignLegacySessionId.run(crypto.randomUUID(), row.token_hash);
+db.prepare('UPDATE sessions SET last_seen_at=created_at WHERE last_seen_at IS NULL').run();
+db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_id ON sessions(id)');
+db.exec('CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id)');
+
+// Upgrade databases created by earlier authenticated-only versions.
+// A guest order has no user_id; its private browser token is stored as a hash only.
+const orderColumns = db.prepare('PRAGMA table_info(orders)').all();
+const userIdColumn = orderColumns.find(column => column.name === 'user_id');
+if ((userIdColumn && Number(userIdColumn.notnull) === 1) || !orderColumns.some(column => column.name === 'guest_token_hash')) {
+  db.exec('PRAGMA foreign_keys = OFF; BEGIN IMMEDIATE;');
+  try {
+    db.exec(`
+      CREATE TABLE orders_migrated (
+        id TEXT PRIMARY KEY,
+        user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        guest_token_hash TEXT,
+        data TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+      INSERT INTO orders_migrated(id,user_id,guest_token_hash,data,created_at)
+        SELECT id,user_id,NULL,data,created_at FROM orders;
+      DROP TABLE orders;
+      ALTER TABLE orders_migrated RENAME TO orders;
+      CREATE INDEX IF NOT EXISTS idx_orders_user_id ON orders(user_id);
+      CREATE INDEX IF NOT EXISTS idx_orders_guest_token_hash ON orders(guest_token_hash);
+    `);
+    db.exec('COMMIT;');
+  } catch (error) {
+    db.exec('ROLLBACK;');
+    throw error;
+  } finally {
+    db.exec('PRAGMA foreign_keys = ON;');
+  }
+}
+
+if (db.prepare('SELECT COUNT(*) AS n FROM products').get().n === 0) {
+  const insert = db.prepare('INSERT INTO products(id, data, updated_at) VALUES (?, ?, ?)');
+  const now = Date.now();
+  for (const product of DEFAULT_PRODUCTS) insert.run(product.id, JSON.stringify(product), now);
+}
+if (!db.prepare('SELECT value FROM settings WHERE key = ?').get('tonAddress')) {
+  db.prepare('INSERT INTO settings(key, value) VALUES (?, ?)').run('tonAddress', DEFAULT_TON_ADDRESS);
+}
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp', '.gif': 'image/gif', '.webm': 'video/webm', '.svg': 'image/svg+xml', '.ico': 'image/x-icon'
+};
+const rateBuckets = new Map();
+
+function sendJson(res, status, payload, headers = {}) {
+  const body = JSON.stringify(payload);
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...headers });
+  res.end(body);
+}
+function readBody(req, maxBytes = 4 * 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    let body = ''; let size = 0;
+    req.on('data', chunk => {
+      size += chunk.length;
+      if (size > maxBytes) { reject(Object.assign(new Error('Слишком большой запрос'), { status: 413 })); req.destroy(); return; }
+      body += chunk.toString('utf8');
+    });
+    req.on('end', () => {
+      if (!body) return resolve({});
+      try { resolve(JSON.parse(body)); } catch { reject(Object.assign(new Error('Некорректный JSON'), { status: 400 })); }
+    });
+    req.on('error', reject);
+  });
+}
+function safeEqual(a, b) {
+  const aa = Buffer.from(String(a)); const bb = Buffer.from(String(b));
+  return aa.length === bb.length && crypto.timingSafeEqual(aa, bb);
+}
+function hashPassword(password) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const digest = crypto.scryptSync(password, salt, 64).toString('hex');
+  return `${salt}:${digest}`;
+}
+function verifyPassword(password, stored) {
+  const [salt, digest] = String(stored || '').split(':');
+  if (!salt || !digest) return false;
+  const candidate = crypto.scryptSync(password, salt, 64).toString('hex');
+  return safeEqual(candidate, digest);
+}
+
+// Create or repair the configured owner account exactly once per database.
+// The password is immediately converted to a scrypt hash; it is never stored in SQLite as plaintext.
+function bootstrapOwnerAccount() {
+  if (!OWNER_EMAIL || !OWNER_PASSWORD) return;
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(OWNER_EMAIL) || OWNER_PASSWORD.length < 10 || OWNER_PASSWORD.length > 200) {
+    throw new Error('OWNER_EMAIL или OWNER_PASSWORD в .env имеют некорректный формат');
+  }
+
+  // Reconcile the configured owner on every server start. This also repairs databases
+  // created by earlier releases where an obsolete bootstrap flag prevented owner setup.
+  const existing = db.prepare('SELECT id, password_hash, role FROM users WHERE email=?').get(OWNER_EMAIL);
+  let ownerId;
+  if (existing) {
+    ownerId = existing.id;
+    if (existing.role !== 'admin' || !verifyPassword(OWNER_PASSWORD, existing.password_hash)) {
+      db.prepare("UPDATE users SET password_hash=?, role='admin' WHERE id=?").run(hashPassword(OWNER_PASSWORD), ownerId);
+    }
+  } else {
+    const result = db.prepare('INSERT INTO users(email,password_hash,role,created_at) VALUES(?,?,?,?)')
+      .run(OWNER_EMAIL, hashPassword(OWNER_PASSWORD), 'admin', Date.now());
+    ownerId = Number(result.lastInsertRowid);
+  }
+
+  // The .env owner is the only administrator. Demote stale administrator accounts
+  // from older databases; getUser() independently enforces the same rule per request.
+  db.prepare("UPDATE users SET role='customer' WHERE role='admin' AND id<>?").run(ownerId);
+  db.prepare('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value')
+    .run('ownerBootstrapCompleted', '1');
+  console.log(`Аккаунт владельца проверен: ${OWNER_EMAIL}`);
+}
+bootstrapOwnerAccount();
+function cookieValue(req, name) {
+  const cookies = String(req.headers.cookie || '').split(';');
+  for (const item of cookies) {
+    const index = item.indexOf('=');
+    if (index < 0) continue;
+    if (item.slice(0, index).trim() === name) return decodeURIComponent(item.slice(index + 1).trim());
+  }
+  return '';
+}
+function sessionCookie(token, maxAge) {
+  const secure = process.env.NODE_ENV === 'production' || process.env.COOKIE_SECURE === 'true';
+  return `bm_session=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure ? '; Secure' : ''}`;
+}
+function guestCookie(token, maxAge = 365 * 86400) {
+  const secure = process.env.NODE_ENV === 'production' || process.env.COOKIE_SECURE === 'true';
+  return `bm_guest=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure ? '; Secure' : ''}`;
+}
+function hashToken(token) {
+  return crypto.createHash('sha256').update(String(token)).digest('hex');
+}
+function guestTokenHash(req) {
+  const token = cookieValue(req, 'bm_guest');
+  return token ? hashToken(token) : '';
+}
+function createGuestToken() {
+  return crypto.randomBytes(32).toString('base64url');
+}
+function linkGuestOrdersToUser(req, userId) {
+  const hash = guestTokenHash(req);
+  if (!hash) return;
+  db.prepare('UPDATE orders SET user_id=?, guest_token_hash=NULL WHERE guest_token_hash=?').run(userId, hash);
+}
+function publicUser(user) {
+  return user ? { id: user.id, email: user.email, role: user.role, isAdmin: user.role === 'admin' } : null;
+}
+function sessionDetails(req) {
+  const userAgent = String(req.headers['user-agent'] || 'Unknown browser').slice(0, 512);
+  const ipAddress = String(req.socket?.remoteAddress || 'unknown').slice(0, 64);
+  return {
+    id: crypto.randomUUID(),
+    deviceName: userAgent.slice(0, 160) || 'Unknown device',
+    userAgent,
+    ipAddress
+  };
+}
+
+function getUser(req) {
+  const token = cookieValue(req, 'bm_session');
+  if (!token) return null;
+  const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+  const row = db.prepare(`SELECT u.id, u.email, u.role, s.id AS session_id FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>? AND s.revoked_at IS NULL`).get(tokenHash, Date.now());
+  if (!row) return null;
+  // Only the configured owner email can retain the administrator role.
+  // Matching email alone must never silently elevate an existing customer account.
+  const validAdminRole = row.role === 'admin' && !!OWNER_EMAIL && row.email.toLowerCase() === OWNER_EMAIL;
+  const effectiveRole = validAdminRole ? 'admin' : 'customer';
+  if (row.role !== effectiveRole) db.prepare('UPDATE users SET role=? WHERE id=?').run(effectiveRole, row.id);
+  row.role = effectiveRole;
+  const now = Date.now();
+  db.prepare('UPDATE sessions SET last_seen_at=? WHERE id=? AND (last_seen_at IS NULL OR last_seen_at<?)')
+    .run(now, row.session_id, now - 60_000);
+  return row;
+}
+function requireAuth(user) {
+  if (!user) throw Object.assign(new Error('Войдите в аккаунт'), { status: 401 });
+}
+function requireAdmin(user) {
+  requireAuth(user);
+  if (user.role !== 'admin') throw Object.assign(new Error('Доступ разрешён только владельцу сайта'), { status: 403 });
+}
+function checkRateLimit(req, key, max = 12, windowMs = 10 * 60 * 1000) {
+  const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown').split(',')[0].trim();
+  const bucketKey = `${key}:${ip}`;
+  const now = Date.now();
+  let bucket = rateBuckets.get(bucketKey);
+  if (!bucket || now - bucket.start > windowMs) bucket = { start: now, count: 0 };
+  bucket.count++;
+  rateBuckets.set(bucketKey, bucket);
+  if (bucket.count > max) throw Object.assign(new Error('Слишком много попыток. Попробуйте позже.'), { status: 429 });
+}
+function validateWallet(value, network) {
+  const wallet = String(value || '').trim();
+  if (!wallet || wallet.length > 128) return false;
+  if (network === 'ETH' || network === 'BNB' || network === 'BASE') return /^0x[a-fA-F0-9]{40}$/.test(wallet);
+  if (network === 'TRX') return /^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(wallet);
+  if (network === 'TON') return /^(?:[UE]Q[A-Za-z0-9_-]{46}|0:[a-fA-F0-9]{64})$/.test(wallet);
+  if (network === 'SOL') {
+    if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(wallet)) return false;
+    const alphabet = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+    let n = 0n;
+    for (const ch of wallet) { const d = alphabet.indexOf(ch); if (d < 0) return false; n = n * 58n + BigInt(d); }
+    let bytes = 0; while (n > 0n) { n >>= 8n; bytes++; }
+    for (const ch of wallet) { if (ch !== '1') break; bytes++; }
+    return bytes === 32;
+  }
+  return false;
+}
+function cleanProduct(raw, id) {
+  if (!raw || typeof raw !== 'object') throw Object.assign(new Error('Некорректное объявление'), { status: 400 });
+  const title = String(raw.title || '').trim().slice(0, 120);
+  const category = String(raw.category || 'other');
+  const price = Number(raw.price);
+  if (!title || !Number.isFinite(price) || price < 0 || !['games', 'accounts', 'keys', 'telegram', 'crypto', 'other'].includes(category)) {
+    throw Object.assign(new Error('Проверьте название, категорию и цену'), { status: 400 });
+  }
+  const networks = [...new Set((Array.isArray(raw.networks) ? raw.networks : []).filter(n => NETWORKS.includes(n)))];
+  const priceTon = raw.priceTon == null || raw.priceTon === '' ? null : Number(raw.priceTon);
+  if (category === 'crypto' && networks.length === 0 && raw.special !== 'usdt') throw Object.assign(new Error('Для крипто-объявления выберите сеть'), { status: 400 });
+  if (category === 'crypto' && raw.special !== 'usdt' && !(priceTon > 0)) throw Object.assign(new Error('Укажите цену в TON больше нуля'), { status: 400 });
+  const image = typeof raw.image === 'string' ? raw.image.slice(0, 2_500_000) : '';
+  return { ...raw, id, title, price, priceTon, category, networks: category === 'crypto' ? networks : [], active: raw.active !== false, description: String(raw.description || '').slice(0, 4000), image };
+}
+function getProduct(id) {
+  const row = db.prepare('SELECT data FROM products WHERE id=?').get(Number(id));
+  return row ? JSON.parse(row.data) : null;
+}
+function saveProduct(product) {
+  db.prepare('INSERT INTO products(id,data,updated_at) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data, updated_at=excluded.updated_at')
+    .run(product.id, JSON.stringify(product), Date.now());
+}
+function listProducts(includeHidden = false) {
+  const rows = db.prepare('SELECT data FROM products ORDER BY id ASC').all();
+  return rows.map(r => JSON.parse(r.data)).filter(p => includeHidden || p.active);
+}
+function getTonAddress() {
+  return db.prepare('SELECT value FROM settings WHERE key=?').get('tonAddress')?.value || DEFAULT_TON_ADDRESS;
+}
+function randomOrderId() { return `ORD-${crypto.randomBytes(7).toString('hex').toUpperCase()}`; }
+function randomMemo() { return crypto.randomBytes(8).toString('hex').toUpperCase(); }
+function getOrder(id) {
+  const row = db.prepare('SELECT o.data, u.email AS buyer_email FROM orders o LEFT JOIN users u ON u.id=o.user_id WHERE o.id=?').get(id);
+  if (!row) return null;
+  return { ...JSON.parse(row.data), buyerEmail: row.buyer_email || '' };
+}
+function saveOrder(order, userId, guestHash = null) {
+  db.prepare('INSERT INTO orders(id,user_id,guest_token_hash,data,created_at) VALUES(?,?,?,?,?)')
+    .run(order.id, userId || null, guestHash || null, JSON.stringify(order), order.createdAt);
+}
+function updateOrder(order) {
+  db.prepare('UPDATE orders SET data=? WHERE id=?').run(JSON.stringify(order), order.id);
+}
+function orderBelongsTo(orderId, user, guestHash = '') {
+  const row = db.prepare('SELECT user_id, guest_token_hash FROM orders WHERE id=?').get(orderId);
+  if (!row) return false;
+  if (user?.role === 'admin') return true;
+  if (user && row.user_id === user.id) return true;
+  return !!guestHash && !!row.guest_token_hash && safeEqual(row.guest_token_hash, guestHash);
+}
+function getContactLinks() {
+  const raw = db.prepare('SELECT value FROM settings WHERE key=?').get('contactLinks')?.value;
+  try { return Array.isArray(JSON.parse(raw || '[]')) ? JSON.parse(raw || '[]') : []; }
+  catch { return []; }
+}
+function cleanContactLinks(raw) {
+  if (!Array.isArray(raw)) throw Object.assign(new Error('Список ссылок для связи должен быть массивом'), { status: 400 });
+  if (raw.length > 12) throw Object.assign(new Error('Можно добавить не более 12 ссылок'), { status: 400 });
+  const result = [];
+  for (const item of raw) {
+    const label = String(item?.label || '').trim().slice(0, 40);
+    const urlValue = String(item?.url || '').trim().slice(0, 500);
+    if (!label || !urlValue) continue;
+    let parsed;
+    try { parsed = new URL(urlValue); } catch { throw Object.assign(new Error(`Некорректная ссылка: ${label}`), { status: 400 }); }
+    if (!['https:', 'http:', 'mailto:', 'tel:'].includes(parsed.protocol)) {
+      throw Object.assign(new Error(`Недопустимый протокол ссылки: ${label}`), { status: 400 });
+    }
+    if (['https:', 'http:'].includes(parsed.protocol) && !parsed.hostname) {
+      throw Object.assign(new Error(`В ссылке «${label}» отсутствует домен`), { status: 400 });
+    }
+    result.push({ label, url: urlValue });
+  }
+  return result;
+}
+function extractComment(inMsg) {
+  const decoded = inMsg?.decoded_body || inMsg?.decodedBody || {};
+  if (typeof decoded.comment === 'string') return decoded.comment.trim();
+  if (typeof decoded.text === 'string') return decoded.text.trim();
+  const mc = inMsg?.message_content || inMsg?.messageContent;
+  if (mc?.decoded && typeof mc.decoded.comment === 'string') return mc.decoded.comment.trim();
+  return '';
+}
+async function verifyTonOrder(order) {
+  if (order.status === 'paid' || order.status === 'usdt_sent') return order;
+  const tonAddress = getTonAddress();
+  if (!validateWallet(tonAddress, 'TON')) throw Object.assign(new Error('В настройках сервера некорректный TON-адрес'), { status: 500 });
+  const url = `https://tonapi.io/v2/blockchain/accounts/${encodeURIComponent(tonAddress)}/transactions?limit=100`;
+  const response = await fetch(url, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(12000) });
+  if (!response.ok) throw Object.assign(new Error(`TON API вернул ${response.status}`), { status: 502 });
+  const data = await response.json();
+  const txs = Array.isArray(data.transactions) ? data.transactions : (Array.isArray(data) ? data : []);
+  const expectedNano = BigInt(Math.round(Number(order.tonAmount) * 1e9));
+  const minTime = Math.floor(Number(order.createdAt) / 1000) - 30;
+  for (const tx of txs) {
+    const utime = Number(tx.utime || tx.now || 0);
+    if (utime < minTime || tx.success === false || tx.aborted === true) continue;
+    const inMsg = tx.in_msg || tx.inMsg;
+    if (!inMsg) continue;
+    let value;
+    try { value = BigInt(inMsg.value || inMsg.amount || 0); } catch { continue; }
+    if (value !== expectedNano) continue;
+    if (String(extractComment(inMsg)).trim().toUpperCase() !== String(order.memo).trim().toUpperCase()) continue;
+    const hash = tx.hash || tx.transaction_id?.hash || String(utime);
+    const duplicate = db.prepare("SELECT id FROM orders WHERE id<>? AND json_extract(data, '$.txHash')=?").get(order.id, hash);
+    if (duplicate) continue;
+    order.status = 'paid';
+    order.paidAt = Date.now();
+    order.txHash = hash;
+    updateOrder(order);
+    return { ...order, verifiedByServer: true };
+  }
+  return { ...order, verifiedByServer: true };
+}
+
+async function routeApi(req, res, url) {
+  const method = req.method || 'GET';
+  const pathname = url.pathname;
+  const user = getUser(req);
+  if (method !== 'GET' && req.headers.origin) {
+    const forwardedProto = req.headers['x-forwarded-proto'];
+    const proto = forwardedProto ? String(forwardedProto).split(',')[0] : (process.env.NODE_ENV === 'production' ? 'https' : 'http');
+    const expectedOrigin = `${proto}://${req.headers.host}`;
+    if (req.headers.origin !== expectedOrigin) return sendJson(res, 403, { error: 'Запрос с другого источника запрещён' });
+  }
+
+  if (pathname === '/api/health' && method === 'GET') return sendJson(res, 200, { ok: true, database: 'sqlite' });
+
+  if (pathname === '/api/auth/me' && method === 'GET') return sendJson(res, 200, { user: publicUser(user) });
+
+  // BERSERK_SESSION_MANAGEMENT_V1: authenticated device/session management.
+  if (pathname === '/api/auth/sessions' && method === 'GET') {
+    requireAuth(user);
+    const now = Date.now();
+    const rows = db.prepare('SELECT id, device_name, user_agent, ip_address, created_at, last_seen_at, expires_at FROM sessions WHERE user_id=? AND revoked_at IS NULL AND expires_at>? ORDER BY COALESCE(last_seen_at, created_at) DESC')
+      .all(user.id, now);
+    const sessions = rows.map(row => ({
+      id: row.id,
+      deviceName: row.device_name,
+      userAgent: row.user_agent,
+      ipAddress: row.ip_address,
+      createdAt: row.created_at,
+      lastSeenAt: row.last_seen_at,
+      expiresAt: row.expires_at,
+      current: row.id === user.session_id
+    }));
+    return sendJson(res, 200, { currentSessionId: user.session_id, sessions });
+  }
+
+  if (pathname === '/api/auth/sessions/revoke-others' && method === 'POST') {
+    requireAuth(user);
+    const result = db.prepare('UPDATE sessions SET revoked_at=? WHERE user_id=? AND id<>? AND revoked_at IS NULL')
+      .run(Date.now(), user.id, user.session_id);
+    return sendJson(res, 200, { ok: true, revoked: result.changes });
+  }
+
+  const sessionRevokeMatch = pathname.match(/^\/api\/auth\/sessions\/([0-9a-f-]{36})$/i);
+  if (sessionRevokeMatch && method === 'DELETE') {
+    requireAuth(user);
+    const sessionId = sessionRevokeMatch[1];
+    const result = db.prepare('UPDATE sessions SET revoked_at=? WHERE id=? AND user_id=? AND revoked_at IS NULL')
+      .run(Date.now(), sessionId, user.id);
+    if (!result.changes) return sendJson(res, 404, { error: 'Сессия не найдена или уже завершена' });
+    const headers = sessionId === user.session_id ? { 'Set-Cookie': sessionCookie('', 0) } : {};
+    return sendJson(res, 200, { ok: true }, headers);
+  }
+
+  if (pathname === '/api/auth/register' && method === 'POST') {
+    checkRateLimit(req, 'register', 6);
+    const body = await readBody(req, 16_000);
+    const email = String(body.email || '').trim().toLowerCase();
+    const password = String(body.password || '');
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) return sendJson(res, 400, { error: 'Введите корректный email' });
+    if (password.length < 10 || password.length > 200) return sendJson(res, 400, { error: 'Пароль должен содержать минимум 10 символов' });
+    if (OWNER_EMAIL && email === OWNER_EMAIL) {
+      return sendJson(res, 403, { error: 'Аккаунт владельца уже создаётся сервером. Войдите с настроенными данными.' });
+    }
+    const role = 'customer';
+    try {
+      const result = db.prepare('INSERT INTO users(email,password_hash,role,created_at) VALUES(?,?,?,?)').run(email, hashPassword(password), role, Date.now());
+      const token = crypto.randomBytes(32).toString('base64url');
+      const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+      const expiresAt = Date.now() + SESSION_DAYS * 86400000;
+      const details = sessionDetails(req);
+      db.prepare('INSERT INTO sessions(id,token_hash,user_id,expires_at,created_at,device_name,user_agent,ip_address,last_seen_at) VALUES(?,?,?,?,?,?,?,?,?)')
+        .run(details.id, tokenHash, Number(result.lastInsertRowid), expiresAt, Date.now(), details.deviceName, details.userAgent, details.ipAddress, Date.now());
+      const created = db.prepare('SELECT id,email,role FROM users WHERE id=?').get(Number(result.lastInsertRowid));
+      linkGuestOrdersToUser(req, created.id);
+      return sendJson(res, 201, { user: publicUser(created) }, { 'Set-Cookie': sessionCookie(token, SESSION_DAYS * 86400) });
+    } catch (e) {
+      if (String(e.message).includes('UNIQUE')) return sendJson(res, 409, { error: 'Аккаунт с таким email уже существует' });
+      throw e;
+    }
+  }
+  if (pathname === '/api/auth/login' && method === 'POST') {
+    checkRateLimit(req, 'login', 12);
+    const body = await readBody(req, 16_000);
+    const email = String(body.email || '').trim().toLowerCase();
+    const password = String(body.password || '');
+    const row = db.prepare('SELECT id,email,password_hash,role FROM users WHERE email=?').get(email);
+    if (!row || !verifyPassword(password, row.password_hash)) return sendJson(res, 401, { error: 'Неверный email или пароль' });
+    const role = row.role === 'admin' && !!OWNER_EMAIL && email === OWNER_EMAIL ? 'admin' : 'customer';
+    if (row.role !== role) db.prepare('UPDATE users SET role=? WHERE id=?').run(role, row.id);
+    const token = crypto.randomBytes(32).toString('base64url');
+    const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+    const expiresAt = Date.now() + SESSION_DAYS * 86400000;
+    const details = sessionDetails(req);
+    db.prepare('INSERT INTO sessions(id,token_hash,user_id,expires_at,created_at,device_name,user_agent,ip_address,last_seen_at) VALUES(?,?,?,?,?,?,?,?,?)')
+      .run(details.id, tokenHash, row.id, expiresAt, Date.now(), details.deviceName, details.userAgent, details.ipAddress, Date.now());
+    linkGuestOrdersToUser(req, row.id);
+    return sendJson(res, 200, { user: publicUser({ ...row, role }) }, { 'Set-Cookie': sessionCookie(token, SESSION_DAYS * 86400) });
+  }
+  if (pathname === '/api/auth/logout' && method === 'POST') {
+    const token = cookieValue(req, 'bm_session');
+    if (token) db.prepare('UPDATE sessions SET revoked_at=? WHERE token_hash=? AND revoked_at IS NULL').run(Date.now(), hashToken(token));
+    return sendJson(res, 200, { ok: true }, { 'Set-Cookie': sessionCookie('', 0) });
+  }
+
+  if (pathname === '/api/products' && method === 'GET') return sendJson(res, 200, { products: listProducts(user?.role === 'admin') });
+  if (pathname === '/api/products' && method === 'POST') {
+    requireAdmin(user);
+    const body = await readBody(req);
+    const maxId = db.prepare('SELECT COALESCE(MAX(id),0) AS id FROM products').get().id;
+    const product = cleanProduct(body.product, maxId + 1);
+    saveProduct(product);
+    return sendJson(res, 201, { product });
+  }
+  if (pathname === '/api/products/import' && method === 'PUT') {
+    requireAdmin(user);
+    const body = await readBody(req);
+    if (!Array.isArray(body.products) || body.products.length > 500) return sendJson(res, 400, { error: 'Неверный список товаров' });
+    const tx = db.prepare('INSERT INTO products(id,data,updated_at) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at');
+    const now = Date.now();
+    db.exec('BEGIN');
+    try {
+      for (const raw of body.products) {
+        const id = Number(raw.id);
+        if (!Number.isSafeInteger(id) || id < 1) continue;
+        const p = cleanProduct(raw, id);
+        tx.run(id, JSON.stringify(p), now);
+      }
+      db.exec('COMMIT');
+    } catch (e) { db.exec('ROLLBACK'); throw e; }
+    return sendJson(res, 200, { products: listProducts(true) });
+  }
+  const productMatch = pathname.match(/^\/api\/products\/(\d+)$/);
+  if (productMatch && method === 'PUT') {
+    requireAdmin(user);
+    const id = Number(productMatch[1]);
+    if (!getProduct(id)) return sendJson(res, 404, { error: 'Объявление не найдено' });
+    const body = await readBody(req);
+    const product = cleanProduct(body.product, id);
+    saveProduct(product);
+    return sendJson(res, 200, { product });
+  }
+  if (productMatch && method === 'DELETE') {
+    requireAdmin(user);
+    const id = Number(productMatch[1]);
+    db.prepare('DELETE FROM products WHERE id=?').run(id);
+    return sendJson(res, 200, { ok: true });
+  }
+
+  if (pathname === '/api/settings' && method === 'GET') return sendJson(res, 200, { tonAddress: getTonAddress(), contactLinks: getContactLinks() });
+  if (pathname === '/api/settings' && method === 'PUT') {
+    requireAdmin(user);
+    const body = await readBody(req, 32_000);
+    const tonAddress = String(body.tonAddress || getTonAddress()).trim();
+    if (!validateWallet(tonAddress, 'TON')) return sendJson(res, 400, { error: 'Некорректный TON-адрес' });
+    const saveSetting = db.prepare('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value');
+    saveSetting.run('tonAddress', tonAddress);
+    let contactLinks = getContactLinks();
+    if (Object.hasOwn(body, 'contactLinks')) {
+      try { contactLinks = cleanContactLinks(body.contactLinks); }
+      catch (error) { return sendJson(res, error.status || 400, { error: error.message }); }
+      saveSetting.run('contactLinks', JSON.stringify(contactLinks));
+    }
+    return sendJson(res, 200, { tonAddress, contactLinks });
+  }
+
+  if (pathname === '/api/orders' && method === 'GET') {
+    const guestHash = guestTokenHash(req);
+    let rows;
+    if (user?.role === 'admin') {
+      rows = db.prepare('SELECT o.id,o.data,o.user_id,u.email AS buyer_email FROM orders o LEFT JOIN users u ON u.id=o.user_id ORDER BY o.created_at DESC').all();
+    } else if (user) {
+      rows = guestHash
+        ? db.prepare('SELECT o.id,o.data,o.user_id,u.email AS buyer_email FROM orders o LEFT JOIN users u ON u.id=o.user_id WHERE o.user_id=? OR o.guest_token_hash=? ORDER BY o.created_at DESC').all(user.id, guestHash)
+        : db.prepare('SELECT o.id,o.data,o.user_id,u.email AS buyer_email FROM orders o LEFT JOIN users u ON u.id=o.user_id WHERE o.user_id=? ORDER BY o.created_at DESC').all(user.id);
+    } else if (guestHash) {
+      rows = db.prepare('SELECT o.id,o.data,o.user_id,u.email AS buyer_email FROM orders o LEFT JOIN users u ON u.id=o.user_id WHERE o.guest_token_hash=? ORDER BY o.created_at DESC').all(guestHash);
+    } else rows = [];
+    const result = rows.map(r => ({ ...JSON.parse(r.data), buyerEmail: r.buyer_email || '' }));
+    return sendJson(res, 200, { orders: result });
+  }
+  if (pathname === '/api/orders' && method === 'POST') {
+    const body = await readBody(req, 16_000);
+    const type = String(body.type || '');
+    const network = String(body.network || '');
+    const wallet = String(body.wallet || '').trim();
+    const buyerContact = String(body.buyerContact || '').trim().slice(0, 120);
+    if (buyerContact.length < 3) return sendJson(res, 400, { error: 'Укажите контакт для связи (Telegram, email или телефон)' });
+    let guestHash = null;
+    let guestSetCookie = '';
+    if (!user) {
+      let guestToken = cookieValue(req, 'bm_guest');
+      if (!guestToken || guestToken.length < 32) {
+        guestToken = createGuestToken();
+        guestSetCookie = guestCookie(guestToken);
+      }
+      guestHash = hashToken(guestToken);
+    }
+    const orderHeaders = guestSetCookie ? { 'Set-Cookie': guestSetCookie } : {};
+    if (type === 'usdt' || type === 'crypto_product') {
+      if (!NETWORKS.includes(network)) return sendJson(res, 400, { error: 'Неизвестная сеть' });
+      if (!validateWallet(wallet, network)) return sendJson(res, 400, { error: `Некорректный адрес сети ${network}` });
+    }
+    let tonAmount; let extra = {};
+    if (type === 'usdt') {
+      const usd = Number(body.usd);
+      if (!Number.isFinite(usd) || usd < 500 || usd > 1_000_000) return sendJson(res, 400, { error: 'Минимальная сумма USDT — $500' });
+      const usdtProduct = db.prepare("SELECT data FROM products WHERE json_extract(data,'$.special')='usdt'").get();
+      const usdtListing = usdtProduct ? JSON.parse(usdtProduct.data) : null;
+      const allowed = usdtListing?.networks || NETWORKS;
+      if (!allowed.includes(network)) return sendJson(res, 400, { error: 'Эта сеть недоступна для объявления USDT' });
+      tonAmount = Math.round((2.5 + 0.005 * usd) * 100) / 100;
+      extra = { usd: Math.round(usd) };
+    } else if (type === 'crypto_product') {
+      const product = getProduct(Number(body.productId));
+      if (!product || !product.active || product.category !== 'crypto' || product.special === 'usdt') return sendJson(res, 404, { error: 'Крипто-объявление не найдено' });
+      if (!Array.isArray(product.networks) || !product.networks.includes(network)) return sendJson(res, 400, { error: 'Эта сеть не разрешена для объявления' });
+      if (!(Number(product.priceTon) > 0)) return sendJson(res, 400, { error: 'Для объявления не задана цена в TON' });
+      tonAmount = Number(product.priceTon);
+      extra = { productId: product.id, productTitle: product.title };
+    } else if (type === 'service') {
+      const product = getProduct(Number(body.productId));
+      if (!product || !product.active || product.category === 'crypto') return sendJson(res, 404, { error: 'Товар или услуга не найдены' });
+      const username = String(body.username || '').trim().replace(/^@/, '').slice(0, 32);
+      if (product.special === 'stars') {
+        const quantity = Number(body.quantity);
+        if (!Number.isInteger(quantity) || quantity < 50 || quantity > 10000) return sendJson(res, 400, { error: 'Количество Stars должно быть от 50 до 10 000' });
+        if (!/^[a-zA-Z][a-zA-Z0-9_]{4,31}$/.test(username)) return sendJson(res, 400, { error: 'Некорректный Telegram username' });
+        extra = { productId: product.id, productTitle: product.title, username, quantity, details: `${quantity} Stars → @${username}`, rubAmount: Math.round(quantity * 1.5) };
+      } else if (product.special === 'premium') {
+        const months = Number(body.months);
+        const premiumPrices = { 3: 1290, 6: 1790, 12: 2990, 24: 5500 };
+        if (!Object.hasOwn(premiumPrices, months)) return sendJson(res, 400, { error: 'Выберите срок Premium: 3, 6, 12 или 24 месяца' });
+        if (!/^[a-zA-Z][a-zA-Z0-9_]{4,31}$/.test(username)) return sendJson(res, 400, { error: 'Некорректный Telegram username' });
+        extra = { productId: product.id, productTitle: product.title, username, months, details: `Telegram Premium ${months} мес. → @${username}`, rubAmount: premiumPrices[months] };
+      } else {
+        const details = String(body.details || 'Покупатель просит связаться для оформления заказа').trim().slice(0, 1000);
+        extra = { productId: product.id, productTitle: product.title, details, rubAmount: Number(product.price) || null };
+      }
+      const serviceOrder = {
+        id: randomOrderId(), type: 'service', ...extra, buyerContact, network: '—', wallet: username ? `@${username}` : '—',
+        tonAmount: null, memo: null, status: 'new', createdAt: Date.now(), paidAt: null, txHash: null, note: ''
+      };
+      saveOrder(serviceOrder, user?.id || null, guestHash);
+      return sendJson(res, 201, { order: { ...serviceOrder, buyerEmail: user?.email || '' } }, orderHeaders);
+    } else {
+      return sendJson(res, 400, { error: 'Этот тип заказа пока не поддерживается' });
+    }
+    const order = {
+      id: randomOrderId(), type, ...extra, buyerContact, network, wallet, tonAmount, memo: randomMemo(),
+      status: 'awaiting_payment', createdAt: Date.now(), paidAt: null, txHash: null, note: ''
+    };
+    saveOrder(order, user?.id || null, guestHash);
+    return sendJson(res, 201, { order: { ...order, buyerEmail: user?.email || '' }, tonAddress: getTonAddress(), contactLinks: getContactLinks() }, orderHeaders);
+  }
+  const orderMatch = pathname.match(/^\/api\/orders\/([A-Z0-9-]+)(?:\/(check-payment|fulfill|complete))?$/i);
+  if (orderMatch) {
+    const orderId = orderMatch[1];
+    const action = orderMatch[2] || '';
+    const order = getOrder(orderId);
+    if (!order) return sendJson(res, 404, { error: 'Заказ не найден' });
+    if (!orderBelongsTo(orderId, user, guestTokenHash(req))) return sendJson(res, 403, { error: 'Нет доступа к этому заказу' });
+    if (method === 'GET' && !action) return sendJson(res, 200, { order });
+    if (method === 'POST' && action === 'check-payment') {
+      if (!['usdt', 'crypto_product'].includes(order.type) || !['awaiting_payment', 'paid', 'usdt_sent'].includes(order.status)) return sendJson(res, 409, { error: 'Для этого заказа проверка TON не применяется' });
+      checkRateLimit(req, `toncheck-${orderId}`, 12, 60_000);
+      try {
+        const verified = await verifyTonOrder(order);
+        return sendJson(res, 200, { order: verified });
+      } catch (e) {
+        return sendJson(res, e.status || 502, { error: e.message || 'Не удалось проверить платёж' });
+      }
+    }
+    if (method === 'POST' && action === 'complete') {
+      requireAdmin(user);
+      if (order.type !== 'service' || order.status !== 'new') return sendJson(res, 409, { error: 'Эту заявку нельзя завершить в текущем статусе' });
+      order.status = 'completed';
+      order.fulfilledAt = Date.now();
+      updateOrder(order);
+      return sendJson(res, 200, { order });
+    }
+    if (method === 'POST' && action === 'fulfill') {
+      requireAdmin(user);
+      if (order.status !== 'paid') return sendJson(res, 409, { error: 'Сначала необходимо подтвердить оплату' });
+      order.status = 'usdt_sent';
+      order.fulfilledAt = Date.now();
+      updateOrder(order);
+      return sendJson(res, 200, { order });
+    }
+    if (method === 'PATCH' && !action) {
+      const body = await readBody(req, 16_000);
+      if (body.status === 'cancelled' && order.status === 'awaiting_payment') {
+        order.status = 'cancelled'; updateOrder(order); return sendJson(res, 200, { order });
+      }
+      if (body.status === 'usdt_sent') {
+        requireAdmin(user);
+        if (order.status !== 'paid') return sendJson(res, 409, { error: 'Нельзя выдать токен до подтверждения оплаты' });
+        order.status = 'usdt_sent'; order.fulfilledAt = Date.now(); updateOrder(order); return sendJson(res, 200, { order });
+      }
+      return sendJson(res, 403, { error: 'Недопустимое изменение заказа' });
+    }
+  }
+
+  return sendJson(res, 404, { error: 'API маршрут не найден' });
+}
+
+function serveStatic(req, res, url) {
+  let pathname;
+  try { pathname = decodeURIComponent(url.pathname); } catch { pathname = '/'; }
+  if (pathname === '/') pathname = '/index.html';
+  // Only public frontend files may be served. Never expose .env, SQLite, server.js,
+  // package files, backups, logs, or documentation through the web server.
+  const isPublicRootFile = ['/index.html', '/app.js', '/style.css'].includes(pathname);
+  const isPublicAsset = pathname.startsWith('/assets/') && !pathname.split('/').some(part => part === '.' || part === '..' || part.startsWith('.'));
+  if (!isPublicRootFile && !isPublicAsset) {
+    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', 'X-Content-Type-Options': 'nosniff' });
+    return res.end('Not found');
+  }
+  const fullPath = path.resolve(ROOT, `.${pathname}`);
+  if (!fullPath.startsWith(ROOT + path.sep)) {
+    res.writeHead(404); return res.end('Not found');
+  }
+  fs.readFile(fullPath, (err, data) => {
+    if (err) { res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('Not found'); }
+    res.writeHead(200, {
+      'Content-Type': MIME[path.extname(fullPath).toLowerCase()] || 'application/octet-stream',
+      'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'strict-origin-when-cross-origin',
+      'X-Frame-Options': 'DENY', 'Cache-Control': path.extname(fullPath) === '.html' ? 'no-cache' : 'public, max-age=3600'
+    });
+    res.end(data);
+  });
+}
+
+const server = http.createServer(async (req, res) => {
+  try {
+    const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+    if (url.pathname.startsWith('/api/')) await routeApi(req, res, url);
+    else serveStatic(req, res, url);
+  } catch (error) {
+    if (!res.headersSent) sendJson(res, error.status || 500, { error: error.status ? error.message : 'Внутренняя ошибка сервера' });
+    else res.end();
+    if (!error.status) console.error(error);
+  }
+});
+
+server.listen(PORT, HOST, () => {
+  console.log(`Berserk Market работает: http://localhost:${PORT}`);
+  if (!OWNER_EMAIL) console.warn('ВНИМАНИЕ: OWNER_EMAIL не задан. Админ-аккаунт не будет назначен. Заполните .env / переменные окружения.');
+  if (!OWNER_PASSWORD) console.warn('ВНИМАНИЕ: OWNER_PASSWORD не задан. Аккаунт владельца не будет автоматически создан. Заполните .env.');
+});
+
+process.on('SIGINT', () => { db.close(); process.exit(0); });
+process.on('SIGTERM', () => { db.close(); process.exit(0); });
