@@ -27,3 +27,14 @@ Do not put mailbox passwords, app passwords, recovery codes, or seed phrases in 
 - If SMTP or `APP_BASE_URL` is not configured, the request fails closed and no email address is changed.
 
 CI tests the protected API boundary and verifies that email changes are safely unavailable when SMTP is not configured. It does not send real email.
+
+
+## Password recovery
+
+- The sign-in screen has a **«Забыли пароль?»** action. The server always returns the same public response, whether the account exists or not, to reduce email-address enumeration.
+- A reset message is sent only when the account's primary email has been verified and SMTP plus `APP_BASE_URL` are configured. Unverified addresses cannot be used to recover an account.
+- Reset links are random, single-use, expire after 30 minutes, and only SHA-256 token hashes are stored. A GET request displays the form but does not consume the token; the token is consumed only when the user submits a new password.
+- A successful reset requires a 12–200 character password, revokes every active session, clears pending email-change requests and authentication challenges, and requires a fresh login. The immutable account ID, orders, and history remain unchanged.
+- TOTP and recovery codes are deliberately **not disabled** by password recovery. A user with 2FA enabled must still complete 2FA after logging in. Existing passkeys are retained.
+- Password recovery does not override the account's deliberate «запрет новых входов» setting. If that setting was enabled, it must be changed from an already trusted active session before the reset, or handled through owner support.
+- CI tests the token preview, one-time consumption, password replacement, old-session revocation, rejection of the old password, and login with the new password. CI does not send real email.
