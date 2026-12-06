@@ -156,6 +156,47 @@ db.prepare(`
 `).run();
 
 db.exec(`
+  CREATE TABLE IF NOT EXISTS root_webauthn_credentials (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    root_session_id TEXT NOT NULL,
+    credential_id TEXT NOT NULL UNIQUE,
+    public_key_b64 TEXT NOT NULL,
+    counter INTEGER NOT NULL DEFAULT 0,
+    transports_json TEXT NOT NULL DEFAULT '[]',
+    device_type TEXT NOT NULL,
+    backed_up INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    last_used_at INTEGER
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_root_webauthn_user_session
+    ON root_webauthn_credentials(user_id, root_session_id);
+  CREATE TABLE IF NOT EXISTS root_webauthn_challenges (
+    challenge_id TEXT PRIMARY KEY,
+    challenge TEXT NOT NULL,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    session_id TEXT NOT NULL,
+    client_hash TEXT NOT NULL,
+    purpose TEXT NOT NULL,
+    scope TEXT NOT NULL DEFAULT '',
+    expires_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_root_webauthn_challenges_expiry
+    ON root_webauthn_challenges(expires_at);
+  CREATE TABLE IF NOT EXISTS root_webauthn_proofs (
+    token_hash TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    session_id TEXT NOT NULL,
+    client_hash TEXT NOT NULL,
+    scope TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    used_at INTEGER
+  );
+  CREATE INDEX IF NOT EXISTS idx_root_webauthn_proofs_expiry
+    ON root_webauthn_proofs(expires_at);
+`);
+
+db.exec(`
   CREATE TABLE IF NOT EXISTS totp_recovery_codes (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -484,8 +525,99 @@ function getUser(req) {
   return row;
 }
 function requireAuth(user) {
-  if (!user) throw Object.assign(new Error('Войдите в аккаунт'), { status: 401 });
+  if (!user) throw Object.assign(new Error('Войдите в аккаунт'), { status: 401, sessionInvalid: true });
 }
+let rootWebAuthnModulePromise;
+async function getRootWebAuthnModule() {
+  if (!rootWebAuthnModulePromise) rootWebAuthnModulePromise = import('@simplewebauthn/server');
+  return rootWebAuthnModulePromise;
+}
+function getRootWebAuthnContext(req) {
+  const forwardedProto = req.headers['x-forwarded-proto'];
+  const protocol = forwardedProto
+    ? String(forwardedProto).split(',')[0].trim()
+    : (req.socket?.encrypted || process.env.NODE_ENV === 'production' ? 'https' : 'http');
+  const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+  const expectedOrigin = String(process.env.WEBAUTHN_ORIGIN || (host ? protocol + '://' + host : '')).replace(/\\/$/, '');
+  const requestOrigin = String(req.headers.origin || '');
+  if (!expectedOrigin || !requestOrigin || requestOrigin !== expectedOrigin) {
+    throw Object.assign(new Error('WebAuthn разрешён только с основного адреса сайта. Проверьте WEBAUTHN_ORIGIN.'), { status: 403 });
+  }
+  let rpID;
+  try { rpID = String(process.env.WEBAUTHN_RP_ID || new URL(expectedOrigin).hostname).trim().toLowerCase(); }
+  catch { throw Object.assign(new Error('Некорректная настройка WEBAUTHN_ORIGIN.'), { status: 500 }); }
+  if (!rpID) throw Object.assign(new Error('Не удалось определить WebAuthn RP ID.'), { status: 500 });
+  return { expectedOrigin, rpID };
+}
+function saveRootWebAuthnChallenge(user, req, purpose, scope, challenge) {
+  const now = Date.now();
+  db.prepare('DELETE FROM root_webauthn_challenges WHERE expires_at<=?').run(now);
+  const challengeId = crypto.randomBytes(24).toString('base64url');
+  db.prepare('INSERT INTO root_webauthn_challenges(challenge_id,challenge,user_id,session_id,client_hash,purpose,scope,expires_at) VALUES(?,?,?,?,?,?,?,?)')
+    .run(challengeId, challenge, user.id, user.session_id, req.bmClientHash || '', purpose, scope || '', now + 2 * 60 * 1000);
+  return challengeId;
+}
+function readJsonArray(value) {
+  try { const parsed = JSON.parse(String(value || '[]')); return Array.isArray(parsed) ? parsed : []; }
+  catch { return []; }
+}
+async function requireSessionAge(req, user, minimumAgeMs, message) {
+  requireAuth(user);
+  const isRootSession = Boolean(user.root_session_id && user.session_id === user.root_session_id);
+  const rootClientMatches = Boolean(user.root_client_hash && user.client_hash && user.client_hash === user.root_client_hash);
+
+  if (isRootSession && !user.root_client_hash) {
+    throw Object.assign(new Error('Для корневой сессии сначала зарегистрируйте ключ этого устройства в разделе «Безопасность аккаунта». Пока ключ не настроен, привилегии корневой сессии отключены.'), { status: 403, rootWebAuthnSetupRequired: true });
+  }
+
+  if (isRootSession && rootClientMatches) {
+    const credential = db.prepare('SELECT credential_id, transports_json, device_type, backed_up FROM root_webauthn_credentials WHERE user_id=? AND root_session_id=?')
+      .get(user.id, user.root_session_id);
+    if (!credential || credential.device_type !== 'singleDevice' || Number(credential.backed_up) !== 0) {
+      throw Object.assign(new Error('Для корневой сессии требуется зарегистрировать несинхронизируемый ключ устройства в разделе «Безопасность аккаунта». Без подтверждения ключом корневые ограничения не обходятся.'), { status: 403, rootWebAuthnSetupRequired: true });
+    }
+
+    const scope = String(req.method || 'GET').toUpperCase() + ':' + String(req.url || '').split('?')[0];
+    const proofToken = String(req.headers['x-bm-root-proof'] || '');
+    if (/^[A-Za-z0-9_-]{43}$/.test(proofToken)) {
+      const proofHash = hashToken(proofToken);
+      const proof = db.prepare('SELECT token_hash FROM root_webauthn_proofs WHERE token_hash=? AND user_id=? AND session_id=? AND client_hash=? AND scope=? AND expires_at>? AND used_at IS NULL')
+        .get(proofHash, user.id, user.session_id, user.client_hash, scope, Date.now());
+      if (proof) {
+        const used = db.prepare('UPDATE root_webauthn_proofs SET used_at=? WHERE token_hash=? AND used_at IS NULL AND expires_at>?')
+          .run(Date.now(), proofHash, Date.now());
+        if (used.changes) return;
+      }
+    }
+
+    const { generateAuthenticationOptions } = await getRootWebAuthnModule();
+    const { rpID } = getRootWebAuthnContext(req);
+    const options = await generateAuthenticationOptions({
+      rpID,
+      allowCredentials: [{ id: credential.credential_id, transports: readJsonArray(credential.transports_json) }],
+      userVerification: 'required'
+    });
+    const challengeId = saveRootWebAuthnChallenge(user, req, 'assert', scope, options.challenge);
+    throw Object.assign(new Error('Подтвердите корневую сессию с помощью ключа устройства.'), {
+      status: 428,
+      rootWebAuthnRequired: true,
+      rootWebAuthn: { challengeId, options }
+    });
+  }
+
+  // A different browser sharing a root session gets its own waiting period,
+  // measured from when this browser marker was first seen, not from the old session login.
+  const createdAt = isRootSession ? Number(user.client_created_at) : Number(user.session_created_at);
+  if (!Number.isFinite(createdAt) || createdAt <= 0) {
+    throw Object.assign(new Error('Не удалось проверить возраст подключения. Повторите вход.'), { status: 403 });
+  }
+  const remainingMs = minimumAgeMs - (Date.now() - createdAt);
+  if (remainingMs > 0) {
+    const remainingMinutes = Math.ceil(remainingMs / 60000);
+    throw Object.assign(new Error(`${message} Осталось примерно ${remainingMinutes} мин.`), { status: 403 });
+  }
+}
+
 function requireAdmin(user) {
   requireAuth(user);
   if (user.role !== 'admin') throw Object.assign(new Error('Доступ разрешён только владельцу сайта'), { status: 403 });
@@ -701,7 +833,7 @@ async function routeApi(req, res, url) {
     const browserClientHash = hashToken(browserClientToken);
     const browserNow = Date.now();
     const details = sessionDetails(req);
-    const knownClient = db.prepare('SELECT id FROM session_clients WHERE session_id=? AND client_hash=?')
+    const knownClient = db.prepare('SELECT id, created_at FROM session_clients WHERE session_id=? AND client_hash=?')
       .get(user.session_id, browserClientHash);
     if (knownClient) {
       db.prepare('UPDATE session_clients SET last_seen_at=?, device_name=?, user_agent=?, ip_address=? WHERE id=? AND last_seen_at<?')
@@ -712,6 +844,7 @@ async function routeApi(req, res, url) {
     }
     req.bmClientHash = browserClientHash;
     user.client_hash = browserClientHash;
+    user.client_created_at = knownClient ? Number(knownClient.created_at) : browserNow;
   }
 
   if (method !== 'GET' && req.headers.origin) {
@@ -730,7 +863,7 @@ async function routeApi(req, res, url) {
     requireAuth(user);
     const row = db.prepare('SELECT created_at, expires_at FROM sessions WHERE id=? AND user_id=? AND revoked_at IS NULL AND expires_at>?')
       .get(user.session_id, user.id, Date.now());
-    if (!row) return sendJson(res, 401, { error: 'Текущая сессия завершена или истекла. Войдите заново.' });
+    if (!row) return sendJson(res, 401, { error: 'Текущая сессия завершена или истекла. Войдите заново.', sessionInvalid: true });
     const now = Date.now();
     return sendJson(res, 200, {
       sessionCreatedAt: row.created_at,
@@ -770,6 +903,157 @@ async function routeApi(req, res, url) {
     });
   }
   // BERSERK_TOTP_V1: setup is initiated from an already authenticated session; the secret is shown only once.
+  if (pathname === '/api/auth/root-webauthn/status' && method === 'GET') {
+    requireAuth(user);
+    const credential = user.root_session_id && user.session_id === user.root_session_id
+      ? db.prepare('SELECT device_type, backed_up, created_at, last_used_at FROM root_webauthn_credentials WHERE user_id=? AND root_session_id=?').get(user.id, user.root_session_id)
+      : null;
+    return sendJson(res, 200, {
+      isRootSession: Boolean(user.root_session_id && user.session_id === user.root_session_id),
+      currentBrowserIsRoot: Boolean(user.root_client_hash && user.client_hash === user.root_client_hash),
+      registered: Boolean(credential && credential.device_type === 'singleDevice' && Number(credential.backed_up) === 0),
+      createdAt: credential?.created_at || null,
+      lastUsedAt: credential?.last_used_at || null
+    });
+  }
+
+  if (pathname === '/api/auth/root-webauthn/register/options' && method === 'POST') {
+    requireAuth(user);
+    if (!user.root_session_id || user.session_id !== user.root_session_id) {
+      return sendJson(res, 403, { error: 'Ключ корневой сессии можно зарегистрировать только из первоначальной сессии аккаунта.' });
+    }
+    const body = await readBody(req, 12_000);
+    const account = db.prepare('SELECT password_hash, totp_enabled FROM users WHERE id=?').get(user.id);
+    if (!account || !verifyPassword(String(body.password || ''), account.password_hash)) {
+      return sendJson(res, 401, { error: 'Неверный текущий пароль.' });
+    }
+    if (Number(account.totp_enabled) === 1 && !consumeTotpOrRecoveryCode(user.id, body.totpCode)) {
+      return sendJson(res, 401, { error: 'Для регистрации ключа требуется актуальный код 2FA или резервный код.' });
+    }
+    if (user.root_client_hash && user.root_client_hash !== req.bmClientHash) {
+      return sendJson(res, 403, { error: 'Это не исходное браузерное подключение корневой сессии. Регистрация ключа заблокирована.' });
+    }
+    checkRateLimit(req, 'root-webauthn-register', 5);
+    const { generateRegistrationOptions } = await getRootWebAuthnModule();
+    const { rpID } = getRootWebAuthnContext(req);
+    const options = await generateRegistrationOptions({
+      rpName: 'Berserk Market',
+      rpID,
+      userID: new Uint8Array(Buffer.from(String(user.id), 'utf8')),
+      userName: user.email,
+      userDisplayName: 'BM-' + String(user.id).padStart(8, '0'),
+      attestationType: 'none',
+      authenticatorSelection: {
+        residentKey: 'required',
+        userVerification: 'required'
+      },
+      preferredAuthenticatorType: 'localDevice',
+      supportedAlgorithmIDs: [-7, -257]
+    });
+    const challengeId = saveRootWebAuthnChallenge(user, req, 'register', '', options.challenge);
+    return sendJson(res, 200, { challengeId, options });
+  }
+
+  if (pathname === '/api/auth/root-webauthn/register/verify' && method === 'POST') {
+    requireAuth(user);
+    if (!user.root_session_id || user.session_id !== user.root_session_id) {
+      return sendJson(res, 403, { error: 'Регистрация ключа разрешена только в корневой сессии.' });
+    }
+    const body = await readBody(req, 24_000);
+    const challengeId = String(body.challengeId || '');
+    if (!/^[A-Za-z0-9_-]{32}$/.test(challengeId)) return sendJson(res, 400, { error: 'Некорректный запрос регистрации ключа.' });
+    const challenge = db.prepare(`SELECT challenge, client_hash FROM root_webauthn_challenges
+      WHERE challenge_id=? AND user_id=? AND session_id=? AND purpose='register' AND expires_at>?`)
+      .get(challengeId, user.id, user.session_id, Date.now());
+    if (!challenge || challenge.client_hash !== req.bmClientHash) {
+      return sendJson(res, 400, { error: 'Запрос регистрации ключа истёк или принадлежит другому браузеру. Начните заново.' });
+    }
+    db.prepare('DELETE FROM root_webauthn_challenges WHERE challenge_id=?').run(challengeId);
+    try {
+      const { verifyRegistrationResponse } = await getRootWebAuthnModule();
+      const { expectedOrigin, rpID } = getRootWebAuthnContext(req);
+      const verification = await verifyRegistrationResponse({
+        response: body.credential,
+        expectedChallenge: challenge.challenge,
+        expectedOrigin,
+        expectedRPID: rpID,
+        requireUserVerification: true,
+        supportedAlgorithmIDs: [-7, -257]
+      });
+      if (!verification.verified || !verification.registrationInfo) {
+        return sendJson(res, 400, { error: 'Ключ устройства не прошёл криптографическую проверку.' });
+      }
+      const info = verification.registrationInfo;
+      if (info.credentialDeviceType !== 'singleDevice' || info.credentialBackedUp) {
+        return sendJson(res, 400, { error: 'Этот ключ можно синхронизировать между устройствами. Нужен несинхронизируемый ключ устройства или FIDO2-ключ.' });
+      }
+      const credential = info.credential;
+      db.prepare('DELETE FROM root_webauthn_credentials WHERE user_id=? AND root_session_id=?')
+        .run(user.id, user.root_session_id);
+      db.prepare(`INSERT INTO root_webauthn_credentials
+        (user_id,root_session_id,credential_id,public_key_b64,counter,transports_json,device_type,backed_up,created_at)
+        VALUES(?,?,?,?,?,?,?,?,?)`)
+        .run(user.id, user.root_session_id, credential.id, Buffer.from(credential.publicKey).toString('base64url'),
+          Number(credential.counter || 0), JSON.stringify(credential.transports || []),
+          info.credentialDeviceType, info.credentialBackedUp ? 1 : 0, Date.now());
+      db.prepare('UPDATE users SET root_client_hash=? WHERE id=? AND root_session_id=?')
+        .run(req.bmClientHash, user.id, user.root_session_id);
+      return sendJson(res, 200, { ok: true, registered: true, deviceType: info.credentialDeviceType, backedUp: info.credentialBackedUp });
+    } catch (error) {
+      return sendJson(res, 400, { error: 'Не удалось проверить ключ устройства: ' + String(error.message || 'ошибка WebAuthn').slice(0, 180) });
+    }
+  }
+
+  if (pathname === '/api/auth/root-webauthn/assert' && method === 'POST') {
+    requireAuth(user);
+    const body = await readBody(req, 24_000);
+    const challengeId = String(body.challengeId || '');
+    if (!/^[A-Za-z0-9_-]{32}$/.test(challengeId)) return sendJson(res, 400, { error: 'Некорректный запрос подтверждения ключом.' });
+    const challenge = db.prepare(`SELECT challenge, client_hash, scope FROM root_webauthn_challenges
+      WHERE challenge_id=? AND user_id=? AND session_id=? AND purpose='assert' AND expires_at>?`)
+      .get(challengeId, user.id, user.session_id, Date.now());
+    if (!challenge || challenge.client_hash !== req.bmClientHash || !user.root_session_id || user.session_id !== user.root_session_id ||
+        !user.root_client_hash || user.root_client_hash !== req.bmClientHash) {
+      return sendJson(res, 400, { error: 'Запрос подтверждения истёк или принадлежит другому браузеру.' });
+    }
+    db.prepare('DELETE FROM root_webauthn_challenges WHERE challenge_id=?').run(challengeId);
+    const credential = db.prepare(`SELECT credential_id, public_key_b64, counter, transports_json, device_type, backed_up
+      FROM root_webauthn_credentials WHERE user_id=? AND root_session_id=?`).get(user.id, user.root_session_id);
+    if (!credential || credential.device_type !== 'singleDevice' || Number(credential.backed_up) !== 0) {
+      return sendJson(res, 403, { error: 'Ключ корневой сессии не зарегистрирован или не подходит.' });
+    }
+    try {
+      const { verifyAuthenticationResponse } = await getRootWebAuthnModule();
+      const { expectedOrigin, rpID } = getRootWebAuthnContext(req);
+      if (!body.credential || body.credential.id !== credential.credential_id) {
+        return sendJson(res, 401, { error: 'Использован неизвестный ключ устройства.' });
+      }
+      const verification = await verifyAuthenticationResponse({
+        response: body.credential,
+        expectedChallenge: challenge.challenge,
+        expectedOrigin,
+        expectedRPID: rpID,
+        credential: {
+          id: credential.credential_id,
+          publicKey: new Uint8Array(Buffer.from(credential.public_key_b64, 'base64url')),
+          counter: Number(credential.counter || 0),
+          transports: readJsonArray(credential.transports_json)
+        },
+        requireUserVerification: true
+      });
+      if (!verification.verified) return sendJson(res, 401, { error: 'Подтверждение ключом устройства не прошло проверку.' });
+      db.prepare('UPDATE root_webauthn_credentials SET counter=?, last_used_at=? WHERE user_id=? AND root_session_id=?')
+        .run(Number(verification.authenticationInfo.newCounter || 0), Date.now(), user.id, user.root_session_id);
+      const proofToken = crypto.randomBytes(32).toString('base64url');
+      db.prepare('DELETE FROM root_webauthn_proofs WHERE expires_at<=? OR used_at IS NOT NULL').run(Date.now());
+      db.prepare('INSERT INTO root_webauthn_proofs(token_hash,user_id,session_id,client_hash,scope,expires_at,used_at) VALUES(?,?,?,?,?,?,NULL)')
+        .run(hashToken(proofToken), user.id, user.session_id, req.bmClientHash, challenge.scope, Date.now() + 60_000);
+      return sendJson(res, 200, { ok: true, proof: proofToken });
+    } catch (error) {
+      return sendJson(res, 400, { error: 'Не удалось проверить ключ устройства: ' + String(error.message || 'ошибка WebAuthn').slice(0, 180) });
+    }
+  }
+
   if (pathname === '/api/auth/2fa/status' && method === 'GET') {
     requireAuth(user);
     const row = db.prepare('SELECT totp_enabled FROM users WHERE id=?').get(user.id);
@@ -827,7 +1111,7 @@ async function routeApi(req, res, url) {
   }
   if (pathname === '/api/auth/2fa/disable' && method === 'POST') {
     requireAuth(user);
-    requireSessionAge(user, 7 * 24 * 60 * 60 * 1000, 'Отключать 2FA можно через 7 дней после входа с этого устройства.');
+    await requireSessionAge(req, user, 7 * 24 * 60 * 60 * 1000, 'Отключать 2FA можно через 7 дней после входа с этого устройства.');
     checkRateLimit(req, 'totp-disable', 5);
     const body = await readBody(req, 8_000);
     const account = db.prepare('SELECT password_hash, totp_enabled FROM users WHERE id=?').get(user.id);
@@ -902,7 +1186,7 @@ async function routeApi(req, res, url) {
   }
 
   if (pathname === '/api/auth/sessions/revoke-others' && method === 'POST') {
-    requireSessionAge(user, 7 * 24 * 60 * 60 * 1000, 'Завершать остальные сессии можно через 7 дней после входа с этого устройства.');
+    await requireSessionAge(req, user, 7 * 24 * 60 * 60 * 1000, 'Завершать остальные сессии можно через 7 дней после входа с этого устройства.');
     const result = db.prepare('UPDATE sessions SET revoked_at=? WHERE user_id=? AND id<>? AND revoked_at IS NULL')
       .run(Date.now(), user.id, user.session_id);
     return sendJson(res, 200, { ok: true, revoked: result.changes });
@@ -913,7 +1197,7 @@ async function routeApi(req, res, url) {
     requireAuth(user);
     const sessionId = sessionRevokeMatch[1];
     if (sessionId !== user.session_id) {
-      requireSessionAge(user, 7 * 24 * 60 * 60 * 1000, 'Завершать другие сессии можно через 7 дней после входа с этого устройства.');
+      await requireSessionAge(req, user, 7 * 24 * 60 * 60 * 1000, 'Завершать другие сессии можно через 7 дней после входа с этого устройства.');
     } else if (Number(user.id) === OWNER_USER_ID) {
       const activeCount = db.prepare('SELECT COUNT(*) AS count FROM sessions WHERE user_id=? AND revoked_at IS NULL AND expires_at>?')
         .get(user.id, Date.now()).count;
@@ -1111,7 +1395,7 @@ async function routeApi(req, res, url) {
   if (pathname === '/api/orders' && method === 'POST') {
     // New authenticated sessions cannot create account-linked purchases for two hours.
     // Guest checkout is intentionally unaffected after logout.
-    if (user) requireSessionAge(user, 2 * 60 * 60 * 1000, 'Покупки из аккаунта будут доступны через 2 часа после входа с этого устройства.');
+    if (user) await requireSessionAge(req, user, 2 * 60 * 60 * 1000, 'Покупки из аккаунта будут доступны через 2 часа после входа с этого устройства.');
     const body = await readBody(req, 16_000);
     const type = String(body.type || '');
     const network = String(body.network || '');
@@ -1298,7 +1582,12 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname.startsWith('/api/')) await routeApi(req, res, url);
     else serveStatic(req, res, url);
   } catch (error) {
-    if (!res.headersSent) sendJson(res, error.status || 500, { error: error.status ? error.message : 'Внутренняя ошибка сервера' });
+    if (!res.headersSent) sendJson(res, error.status || 500, {
+      error: error.status ? error.message : 'Внутренняя ошибка сервера',
+      ...(error.sessionInvalid ? { sessionInvalid: true } : {}),
+      ...(error.rootWebAuthnRequired ? { rootWebAuthnRequired: true, rootWebAuthn: error.rootWebAuthn } : {}),
+      ...(error.rootWebAuthnSetupRequired ? { rootWebAuthnSetupRequired: true } : {})
+    });
     else res.end();
     if (!error.status) console.error(error);
   }
