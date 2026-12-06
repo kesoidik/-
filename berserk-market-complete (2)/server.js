@@ -300,6 +300,18 @@ function readBody(req, maxBytes = 4 * 1024 * 1024) {
     req.on('error', reject);
   });
 }
+function readFormBody(req, maxBytes = 8_000) {
+  return new Promise((resolve, reject) => {
+    let body = ''; let size = 0;
+    req.on('data', chunk => {
+      size += chunk.length;
+      if (size > maxBytes) { reject(Object.assign(new Error('Слишком большой запрос'), { status: 413 })); req.destroy(); return; }
+      body += chunk.toString('utf8');
+    });
+    req.on('end', () => resolve(Object.fromEntries(new URLSearchParams(body))));
+    req.on('error', reject);
+  });
+}
 function safeEqual(a, b) {
   const aa = Buffer.from(String(a)); const bb = Buffer.from(String(b));
   return aa.length === bb.length && crypto.timingSafeEqual(aa, bb);
@@ -523,6 +535,10 @@ function emailVerificationPage(res, status, title, message) {
     'X-Content-Type-Options': 'nosniff'
   });
   res.end('<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>' + safeTitle + '</title><body style="font:16px system-ui;max-width:560px;margin:12vh auto;padding:24px;background:#111827;color:#f9fafb"><h1>' + safeTitle + '</h1><p>' + safeMessage + '</p><p><a style="color:#93c5fd" href="/">Вернуться в Berserk Market</a></p></body></html>');
+}
+function mailConfigAvailable() {
+  const port = Number(process.env.SMTP_PORT || 587);
+  return Boolean(String(process.env.SMTP_HOST || '').trim() && Number.isInteger(port) && port > 0 && port <= 65535 && String(process.env.SMTP_USER || '').trim() && process.env.SMTP_PASS && String(process.env.MAIL_FROM || process.env.SMTP_USER || '').trim());
 }
 function validAppBaseUrl() {
   try {
@@ -922,6 +938,10 @@ async function routeApi(req, res, url) {
     if (!account || !verifyPassword(String(body.password || ''), account.password_hash)) {
       return sendJson(res, 401, { error: 'Неверный текущий пароль.' });
     }
+    const baseUrl = validAppBaseUrl();
+    if (!baseUrl || !mailConfigAvailable()) {
+      return sendJson(res, 503, { error: 'Подтверждение email пока недоступно: владелец сайта ещё не настроил почтовый сервис и APP_BASE_URL.' });
+    }
     if (Number(account.totp_enabled) === 1 && !consumeTotpOrRecoveryCode(user.id, body.totpCode)) {
       return sendJson(res, 401, { error: 'Требуется актуальный код 2FA или резервный код.' });
     }
@@ -935,10 +955,6 @@ async function routeApi(req, res, url) {
     const backupOwner = db.prepare('SELECT id FROM users WHERE LOWER(backup_email)=? AND id<>?').get(targetEmail, user.id);
     if (primaryOwner || backupOwner || (purpose === 'backup' && targetEmail === account.email.toLowerCase())) {
       return sendJson(res, 409, { error: 'Этот адрес уже используется другим аккаунтом или основным адресом.' });
-    }
-    const baseUrl = validAppBaseUrl();
-    if (!baseUrl || !getMailTransport()) {
-      return sendJson(res, 503, { error: 'Подтверждение email пока недоступно: владелец сайта ещё не настроил почтовый сервис и APP_BASE_URL.' });
     }
     const token = crypto.randomBytes(32).toString('base64url');
     const tokenHash = hashToken(token);
@@ -974,13 +990,20 @@ async function routeApi(req, res, url) {
     return sendJson(res, 200, { ok: true, expiresAt, message: 'Письмо подтверждения отправлено. Текущий адрес останется активным до подтверждения.' });
   }
 
-  if (pathname === '/api/auth/email/verify' && method === 'GET') {
-    const token = String(url.searchParams.get('token') || '');
+  if (pathname === '/api/auth/email/verify' && (method === 'GET' || method === 'POST')) {
+    const body = method === 'POST' ? await readFormBody(req, 8_000) : {};
+    const token = String(method === 'POST' ? body.token || '' : url.searchParams.get('token') || '');
     if (!/^[A-Za-z0-9_-]{43}$/.test(token)) return emailVerificationPage(res, 400, 'Ссылка некорректна', 'Проверьте ссылку из письма или запросите новую.');
     const now = Date.now();
     const pending = db.prepare('SELECT p.user_id,p.purpose,p.target_email,p.token_hash,p.expires_at,u.email AS old_email FROM pending_email_changes p JOIN users u ON u.id=p.user_id WHERE p.token_hash=? AND p.expires_at>?')
       .get(hashToken(token), now);
     if (!pending) return emailVerificationPage(res, 410, 'Ссылка недействительна', 'Ссылка уже использована, истекла или была заменена новым запросом.');
+    // Mail security scanners often prefetch links. A GET only displays a confirmation form;
+    // the one-time token is consumed only after the user explicitly submits the form.
+    if (method === 'GET') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store, max-age=0', 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff' });
+      return res.end('<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Подтверждение email</title><body style="font:16px system-ui;max-width:560px;margin:12vh auto;padding:24px;background:#111827;color:#f9fafb"><h1>Подтвердить email?</h1><p>Нажмите кнопку, чтобы подтвердить новый адрес Berserk Market. Если вы не запрашивали изменение, просто закройте страницу.</p><form method="post" action="/api/auth/email/verify"><input type="hidden" name="token" value="' + token + '"><button style="padding:12px 18px;border:0;border-radius:8px;background:#60a5fa;color:#111827;font-weight:700;cursor:pointer">Подтвердить адрес</button></form></body></html>');
+    }
     try {
       db.exec('BEGIN IMMEDIATE');
       const consumed = db.prepare('DELETE FROM pending_email_changes WHERE token_hash=? AND expires_at>?').run(pending.token_hash, now);
