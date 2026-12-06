@@ -176,6 +176,17 @@ async function obtainRootWebAuthnProof(challengeData) {
   }
   rootWebAuthnPromptActive = true;
   try {
+    const browserPrivateKey = await getRootBrowserPrivateKey();
+    if (!browserPrivateKey) {
+      throw new Error('В этом профиле браузера нет исходного криптографического ключа. Копии bm_session и bm_client недостаточно для корневых прав. Вернитесь в исходный профиль браузера или зарегистрируйте ключ заново с подтверждением паролем и 2FA.');
+    }
+    const browserChallenge = String(challengeData.browserChallenge || challengeData.options?.challenge || '');
+    if (!browserChallenge) throw new Error('Сервер не передал challenge для проверки профиля браузера.');
+    const browserSignatureBuffer = await crypto.subtle.sign(
+      { name: 'ECDSA', hash: 'SHA-256' },
+      browserPrivateKey,
+      base64UrlToBytes(browserChallenge)
+    );
     const credential = await navigator.credentials.get({
       publicKey: decodeWebAuthnPublicKeyOptions(challengeData.options)
     });
@@ -184,7 +195,8 @@ async function obtainRootWebAuthnProof(challengeData) {
       method: 'POST',
       body: JSON.stringify({
         challengeId: challengeData.challengeId,
-        credential: serializeWebAuthnCredential(credential)
+        credential: serializeWebAuthnCredential(credential),
+        browserSignature: bytesToBase64Url(browserSignatureBuffer)
       })
     });
     if (!result.proof) throw new Error('Сервер не выдал подтверждение корневой сессии.');
