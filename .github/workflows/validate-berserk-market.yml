@@ -51,6 +51,11 @@ jobs:
               test "$status" = "401"
               status=$(curl --silent --output /dev/null --write-out '%{http_code}' 'http://127.0.0.1:3000/api/auth/email/verify?token=invalid')
               test "$status" = "400"
+              status=$(curl --silent --output /dev/null --write-out '%{http_code}' 'http://127.0.0.1:3000/api/auth/password-reset?token=invalid')
+              test "$status" = "400"
+              reset_request_status=$(curl --silent --output /tmp/password-reset-request.json --write-out '%{http_code}' --request POST --header 'Content-Type: application/json' --data '{"email":"unknown-account@example.test"}' http://127.0.0.1:3000/api/auth/password-reset/request)
+              test "$reset_request_status" = "200"
+              grep -q 'Если аккаунт с таким подтверждённым email существует' /tmp/password-reset-request.json
               status=$(curl --silent --output /dev/null --write-out '%{http_code}' http://127.0.0.1:3000/api/auth/security-notifications)
               test "$status" = "401"
               status=$(curl --silent --output /dev/null --write-out '%{http_code}' --request POST http://127.0.0.1:3000/api/auth/security-notifications/read-all)
@@ -80,6 +85,25 @@ jobs:
               curl --fail --silent --show-error --cookie /tmp/profile-second.cookies http://127.0.0.1:3000/api/auth/profile > /tmp/profile-after-confirm.json
               grep -q '"email":"verified-profile-test@example.test"' /tmp/profile-after-confirm.json
               grep -q '"emailVerified":true' /tmp/profile-after-confirm.json
+              recovery_request_status=$(curl --silent --output /tmp/password-reset-unconfigured.json --write-out '%{http_code}' --request POST --header 'Content-Type: application/json' --data '{"email":"verified-profile-test@example.test"}' http://127.0.0.1:3000/api/auth/password-reset/request)
+              test "$recovery_request_status" = "200"
+              recovery_token="BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+              node -e "const crypto=require('node:crypto');const {DatabaseSync}=require('node:sqlite');const user=JSON.parse(require('node:fs').readFileSync('/tmp/profile-register.json','utf8')).user;const db=new DatabaseSync('data/berserk-market.sqlite');db.prepare('INSERT INTO password_reset_tokens(token_hash,user_id,expires_at,created_at) VALUES(?,?,?,?)').run(crypto.createHash('sha256').update('BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB').digest('hex'),user.id,Date.now()+60000,Date.now());db.close()"
+              recovery_preview_status=$(curl --silent --output /tmp/password-reset-preview.html --write-out '%{http_code}' "http://127.0.0.1:3000/api/auth/password-reset?token=$recovery_token")
+              test "$recovery_preview_status" = "200"
+              grep -q 'Задайте новый пароль' /tmp/password-reset-preview.html
+              recovery_password="Recovery-test-password-456!"
+              recovery_confirm_status=$(curl --silent --output /tmp/password-reset-confirm.html --write-out '%{http_code}' --request POST --header 'Content-Type: application/x-www-form-urlencoded' --data-urlencode "token=$recovery_token" --data-urlencode "password=$recovery_password" --data-urlencode "passwordConfirm=$recovery_password" http://127.0.0.1:3000/api/auth/password-reset)
+              test "$recovery_confirm_status" = "200"
+              grep -q 'Пароль успешно обновлён' /tmp/password-reset-confirm.html
+              old_session_status=$(curl --silent --output /dev/null --write-out '%{http_code}' --cookie /tmp/profile-second.cookies http://127.0.0.1:3000/api/auth/profile)
+              test "$old_session_status" = "401"
+              old_password_status=$(curl --silent --output /dev/null --write-out '%{http_code}' --header 'Content-Type: application/json' --data "{\"email\":\"verified-profile-test@example.test\",\"password\":\"$test_password\"}" http://127.0.0.1:3000/api/auth/login)
+              test "$old_password_status" = "401"
+              curl --fail --silent --show-error --cookie-jar /tmp/profile-recovered.cookies --header 'Content-Type: application/json' --data "{\"email\":\"verified-profile-test@example.test\",\"password\":\"$recovery_password\"}" http://127.0.0.1:3000/api/auth/login > /tmp/password-reset-login.json
+              grep -q '"user"' /tmp/password-reset-login.json
+              reuse_status=$(curl --silent --output /dev/null --write-out '%{http_code}' --request POST --header 'Content-Type: application/x-www-form-urlencoded' --data-urlencode "token=$recovery_token" --data-urlencode "password=$recovery_password" --data-urlencode "passwordConfirm=$recovery_password" http://127.0.0.1:3000/api/auth/password-reset)
+              test "$reuse_status" = "410"
               exit 0
             fi
             sleep 1
