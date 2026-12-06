@@ -1657,7 +1657,7 @@ async function routeApi(req, res, url) {
           await sendTransactionalEmail({
             to: email,
             subject: 'Подтвердите email — Berserk Market',
-            text: ['Добро пожаловать в Berserk Market!', '', 'Подтвердите адрес электронной почты, открыв ссылку:', verificationUrl.toString(), '', 'Ссылка действует 30 минут и используется один раз.'].join('\\n')
+            text: ['Добро пожаловать в Berserk Market!', '', 'Подтвердите адрес электронной почты, открыв ссылку:', verificationUrl.toString(), '', 'Ссылка действует 30 минут и используется один раз.'].join('\n')
           });
           emailVerificationSent = true;
         } catch (error) {
