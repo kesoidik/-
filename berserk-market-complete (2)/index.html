@@ -160,6 +160,12 @@
               </div>
             </div>            <p id="securitySessionsStatus" role="status" aria-live="polite" style="color:var(--text-muted);font-size:.82rem;margin:12px 0;">Загрузка списка устройств…</p>
             <div id="securitySessionsList" style="display:grid;gap:10px;"></div>
+            <div id="passkeySecurityPanel" style="margin-top:18px;padding:14px;border:1px solid var(--border, rgba(255,255,255,.12));border-radius:12px;background:rgba(255,255,255,.025);display:none;">
+              <h3 style="margin:0 0 6px;">Ключ доступа корневой сессии</h3>
+              <p id="passkeySecurityStatus" role="status" aria-live="polite" style="color:var(--text-muted);font-size:.82rem;margin:0 0 10px;">Проверяем ключи доступа…</p>
+              <button type="button" id="passkeyRegisterBtn" class="btn btn-outline">Зарегистрировать Windows Hello / FIDO2</button>
+              <p style="color:var(--text-muted);font-size:.76rem;margin:10px 0 0;">Для изменения данных и выполнения операций из корневой сессии потребуется подтверждение через зарегистрированный ключ. Поддержка зависит от браузера и устройства.</p>
+            </div>
             <div style="margin-top:22px;padding-top:18px;border-top:1px solid var(--border, rgba(255,255,255,.12));">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
                 <div>
