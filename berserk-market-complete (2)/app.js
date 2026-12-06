@@ -1165,13 +1165,25 @@ async function loadRootWebAuthnStatus() {
       if (controls) controls.style.display = 'none';
       return;
     }
-    if (data.registered) {
-      if (status) status.textContent = 'Ключ исходного устройства зарегистрирован. Корневые привилегии требуют подтверждения Windows Hello или FIDO2 при каждой защищённой операции.';
+    let localBrowserKey = null;
+    try {
+      localBrowserKey = await getRootBrowserPrivateKey();
+    } catch (error) {
+      if (status) status.textContent = error.message || 'Не удалось прочитать локальный ключ браузера.';
+      if (controls) controls.style.display = 'none';
+      return;
+    }
+    if (data.registered && localBrowserKey) {
+      if (status) status.textContent = 'Зарегистрированы оба ключа: WebAuthn устройства и неэкспортируемый ключ этого профиля браузера. Копии cookie в другом браузере недостаточно для корневых операций.';
       if (controls) controls.style.display = 'none';
       if (button) button.disabled = true;
       return;
     }
-    if (status) status.textContent = 'Ключ не зарегистрирован. Пока он не настроен, корневая сессия не обходит ограничения безопасности.';
+    if (data.registered && !localBrowserKey) {
+      if (status) status.textContent = 'Сервер знает ключ исходного браузера, но в этом профиле нет локального закрытого ключа. Копия cookie не восстанавливает его. Для повторной регистрации потребуются пароль и, если включена, 2FA.';
+    } else {
+      if (status) status.textContent = 'Необходимо зарегистрировать ключ WebAuthn устройства и отдельный неэкспортируемый ключ этого профиля браузера. До этого корневые ограничения не обходятся.';
+    }
     if (controls) controls.style.display = 'flex';
     if (button) button.disabled = false;
   } catch (error) {
