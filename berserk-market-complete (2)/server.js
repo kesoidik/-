@@ -93,6 +93,26 @@ db.exec(`
     BEFORE UPDATE ON order_events BEGIN SELECT RAISE(ABORT, 'order events are immutable'); END;
   CREATE TRIGGER IF NOT EXISTS order_events_no_delete
     BEFORE DELETE ON order_events BEGIN SELECT RAISE(ABORT, 'order events are immutable'); END;
+  INSERT INTO order_events(order_id,actor_user_id,actor_type,event_type,from_status,to_status,details,created_at)
+    SELECT o.id,o.user_id,CASE WHEN o.user_id IS NULL THEN 'guest' ELSE 'user' END,
+      'created',NULL,json_extract(o.data,'$.status'),
+      json_object('type',json_extract(o.data,'$.type'),'legacyImport',1),o.created_at
+    FROM orders o
+    WHERE NOT EXISTS (SELECT 1 FROM order_events e WHERE e.order_id=o.id AND e.event_type='created');
+  INSERT INTO order_events(order_id,actor_user_id,actor_type,event_type,from_status,to_status,details,created_at)
+    SELECT o.id,NULL,'system','paid','awaiting_payment','paid',
+      json_object('txHash',json_extract(o.data,'$.txHash'),'legacyImport',1),
+      COALESCE(json_extract(o.data,'$.paidAt'),o.created_at)
+    FROM orders o
+    WHERE json_extract(o.data,'$.txHash') IS NOT NULL
+      AND json_extract(o.data,'$.txHash')<>''
+      AND NOT EXISTS (SELECT 1 FROM order_events e WHERE e.order_id=o.id AND e.event_type='paid');
+  INSERT INTO order_events(order_id,actor_user_id,actor_type,event_type,from_status,to_status,details,created_at)
+    SELECT o.id,NULL,'system','usdt_sent','paid','usdt_sent',
+      json_object('legacyImport',1),COALESCE(json_extract(o.data,'$.fulfilledAt'),o.created_at)
+    FROM orders o
+    WHERE json_extract(o.data,'$.status')='usdt_sent'
+      AND NOT EXISTS (SELECT 1 FROM order_events e WHERE e.order_id=o.id AND e.event_type='usdt_sent');
   CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
