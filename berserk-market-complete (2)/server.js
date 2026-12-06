@@ -940,6 +940,7 @@ async function routeApi(req, res, url) {
     const result = db.prepare('UPDATE sessions SET revoked_at=? WHERE id=? AND user_id=? AND revoked_at IS NULL')
       .run(Date.now(), sessionId, user.id);
     if (!result.changes) return sendJson(res, 404, { error: 'Сессия не найдена или уже завершена' });
+    logSecurityEvent(req, user.id, 'session_revoked', { targetSessionId: sessionId, current: sessionId === user.session_id });
     const headers = sessionId === user.session_id ? { 'Set-Cookie': sessionCookie('', 0) } : {};
     return sendJson(res, 200, { ok: true }, headers);
   }
@@ -1043,6 +1044,7 @@ async function routeApi(req, res, url) {
   if (pathname === '/api/auth/logout' && method === 'POST') {
     const token = cookieValue(req, 'bm_session');
     if (token) db.prepare('UPDATE sessions SET revoked_at=? WHERE token_hash=? AND revoked_at IS NULL').run(Date.now(), hashToken(token));
+    if (token) { const row = db.prepare('SELECT user_id FROM sessions WHERE token_hash=?').get(hashToken(token)); if (row) logSecurityEvent(req, row.user_id, 'logout'); }
     return sendJson(res, 200, { ok: true }, { 'Set-Cookie': sessionCookie('', 0) });
   }
 
