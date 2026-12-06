@@ -716,6 +716,8 @@ function refreshAccountUI() {
     const eventsStatus = document.getElementById('securityEventsStatus');
     if (eventsList) eventsList.innerHTML = '';
     if (eventsStatus) eventsStatus.textContent = 'Войдите в аккаунт, чтобы просматривать историю безопасности.';
+    const passkeyPanel = document.getElementById('passkeySecurityPanel');
+    if (passkeyPanel) passkeyPanel.style.display = 'none';
   }
 }
 
