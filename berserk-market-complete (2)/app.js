@@ -687,6 +687,7 @@ function setupAccount() {
   document.getElementById('accountLogoutBtn')?.addEventListener('click', logout);
   document.getElementById('accountPasswordChangeBtn')?.addEventListener('click', changeAccountPassword);
   document.getElementById('accountProfileSaveBtn')?.addEventListener('click', saveAccountProfile);
+  document.getElementById('accountDataExportBtn')?.addEventListener('click', exportAccountData);
   document.getElementById('accountPrimaryEmailRequestBtn')?.addEventListener('click', () => requestAccountEmailChange('primary'));
   document.getElementById('accountBackupEmailRequestBtn')?.addEventListener('click', () => requestAccountEmailChange('backup'));
   document.getElementById('securityRefreshBtn')?.addEventListener('click', loadSecuritySessions);
@@ -848,7 +849,35 @@ async function requestAccountEmailChange(purpose) {
   }
 }
 
-async function saveAccountProfile() {
+async async function exportAccountData() {
+  const button = document.getElementById('accountDataExportBtn');
+  const status = document.getElementById('accountDataExportStatus');
+  if (button) button.disabled = true;
+  if (status) status.textContent = 'Готовим архив данных…';
+  try {
+    const data = await apiRequest('/api/auth/export');
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json;charset=utf-8' });
+    const objectUrl = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    const accountId = String(data.account?.id || 'account').replace(/[^a-zA-Z0-9_-]/g, '');
+    const date = new Date(data.generatedAt || Date.now()).toISOString().slice(0, 10);
+    link.href = objectUrl;
+    link.download = 'berserk-market-account-' + accountId + '-' + date + '.json';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(objectUrl);
+    if (status) status.textContent = 'Экспорт подготовлен. Храните файл в безопасном месте: он содержит персональные данные и историю заказов.';
+    showToast('Данные аккаунта подготовлены к скачиванию.', 'success');
+  } catch (error) {
+    if (status) status.textContent = error.message || 'Не удалось подготовить экспорт.';
+    showToast(error.message || 'Не удалось подготовить экспорт.', 'error');
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
+function saveAccountProfile() {
   const nameInput = document.getElementById('accountProfileName');
   const bioInput = document.getElementById('accountProfileBio');
   const status = document.getElementById('accountProfileStatus');
