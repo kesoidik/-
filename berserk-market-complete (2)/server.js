@@ -1268,6 +1268,16 @@ async function routeApi(req, res, url) {
         try { orderData = JSON.parse(row.data); } catch { orderData = { rawDataUnavailable: true }; }
         return { id: row.id, createdAt: row.created_at, data: orderData };
       });
+    const orderEvents = db.prepare(`
+      SELECT e.order_id,e.actor_type,e.event_type,e.from_status,e.to_status,e.details,e.created_at
+      FROM order_events e JOIN orders o ON o.id=e.order_id
+      WHERE o.user_id=? ORDER BY e.created_at DESC,e.id DESC LIMIT 2000
+    `).all(user.id).map(event => {
+      let details = {};
+      try { details = JSON.parse(event.details || '{}'); } catch {}
+      return { orderId: event.order_id, actorType: event.actor_type, type: event.event_type,
+        fromStatus: event.from_status, toStatus: event.to_status, details, createdAt: event.created_at };
+    });
     const sessions = db.prepare(`
       SELECT id,device_name,user_agent,ip_address,created_at,last_seen_at,expires_at,revoked_at
       FROM sessions WHERE user_id=? ORDER BY created_at DESC
@@ -1307,7 +1317,7 @@ async function routeApi(req, res, url) {
         emailChangedAt: account.email_changed_at, backupEmailChangedAt: account.backup_email_changed_at,
         newLoginsLocked: Boolean(account.login_locked), twoFactorEnabled: Boolean(account.totp_enabled)
       },
-      orders, sessions, browserClients, securityEvents, securityNotifications: notifications,
+      orders, orderEvents, sessions, browserClients, securityEvents, securityNotifications: notifications,
       passkeys, pendingEmailChanges,
       excludedForSecurity: ['password hashes', 'TOTP secrets', 'recovery-code hashes', 'passkey public keys', 'session and browser tokens', 'email-verification and password-reset tokens']
     });
