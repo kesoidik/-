@@ -169,6 +169,18 @@
               <p style="color:var(--text-muted);font-size:.76rem;margin:10px 0 0;">Восстановление требует текущий пароль и код 2FA или резервный код. Оно удалит старые ключи и завершит остальные сессии. Доступно только из исходной корневой сессии.</p>
               <p style="color:var(--text-muted);font-size:.76rem;margin:10px 0 0;">Для изменения данных и выполнения операций из корневой сессии потребуется подтверждение через зарегистрированный ключ. Поддержка зависит от браузера и устройства.</p>
             </div>
+            <div id="securityNotificationsPanel" style="margin-top:18px;padding:14px;border:1px solid rgba(240,160,32,.32);border-radius:12px;background:rgba(240,160,32,.045);">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <h3 style="margin:0;">Предупреждения безопасности</h3>
+                  <span id="securityNotificationsBadge" style="display:none;padding:2px 8px;border-radius:20px;background:rgba(240,160,32,.18);color:#f5d9a0;font-size:.75rem;font-weight:700;"></span>
+                </div>
+                <button type="button" id="securityNotificationsReadBtn" class="btn btn-outline" style="display:none;">Отметить прочитанными</button>
+              </div>
+              <p id="securityNotificationsStatus" role="status" aria-live="polite" style="color:var(--text-muted);font-size:.82rem;margin:9px 0;">Проверяем предупреждения…</p>
+              <div id="securityNotificationsList" style="display:grid;gap:8px;"></div>
+              <p style="color:var(--text-muted);font-size:.74rem;margin:9px 0 0;">VPN, мобильная сеть или смена устройства могут вызвать предупреждение. Если вход не ваш — завершите неизвестные сессии и смените пароль.</p>
+            </div>
             <div style="margin-top:22px;padding-top:18px;border-top:1px solid var(--border, rgba(255,255,255,.12));">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
                 <div>
