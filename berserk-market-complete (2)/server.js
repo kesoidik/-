@@ -6,6 +6,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
 const { generateRegistrationOptions, verifyRegistrationResponse, generateAuthenticationOptions, verifyAuthenticationResponse } = require('@simplewebauthn/server');
+const nodemailer = require('nodemailer');
 
 // Tiny .env reader (no extra runtime dependencies required).
 const ENV_PATH = path.join(__dirname, '.env');
@@ -183,6 +184,17 @@ db.exec(`
     created_at INTEGER NOT NULL
   );
   CREATE INDEX IF NOT EXISTS idx_security_notifications_user_created ON security_notifications(user_id, created_at DESC);
+  CREATE TABLE IF NOT EXISTS pending_email_changes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    purpose TEXT NOT NULL CHECK(purpose IN ('primary','backup')),
+    target_email TEXT NOT NULL,
+    token_hash TEXT NOT NULL UNIQUE,
+    expires_at INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    UNIQUE(user_id,purpose)
+  );
+  CREATE INDEX IF NOT EXISTS idx_pending_email_expiry ON pending_email_changes(expires_at);
 
   CREATE TABLE IF NOT EXISTS passkeys (
     credential_id TEXT PRIMARY KEY,
@@ -479,6 +491,47 @@ function hashToken(token) {
       .run(Number.isSafeInteger(Number(userId)) && Number(userId) > 0 ? Number(userId) : null, String(eventType).slice(0, 64), safeDetails, ipHash, userAgent, Date.now());
   } catch (error) { console.error('security event logging failed:', error.message); }
 }
+
+// BERSERK_TRANSACTIONAL_EMAIL_V1: SMTP secrets stay in the local environment, never in source control.
+function getMailTransport() {
+  const host = String(process.env.SMTP_HOST || '').trim();
+  const port = Number(process.env.SMTP_PORT || 587);
+  const user = String(process.env.SMTP_USER || '').trim();
+  const pass = String(process.env.SMTP_PASS || '');
+  const from = String(process.env.MAIL_FROM || user).trim();
+  if (!host || !Number.isInteger(port) || port < 1 || port > 65535 || !user || !pass || !from) return null;
+  const secure = String(process.env.SMTP_SECURE || '').toLowerCase() === 'true' || port === 465;
+  return { transporter: nodemailer.createTransport({
+    host, port, secure, auth: { user, pass },
+    requireTLS: !secure,
+    connectionTimeout: 10_000, greetingTimeout: 10_000, socketTimeout: 15_000,
+    tls: { minVersion: 'TLSv1.2' }
+  }), from };
+}
+async function sendTransactionalEmail({ to, subject, text }) {
+  const config = getMailTransport();
+  if (!config) throw Object.assign(new Error('Почтовый сервис ещё не настроен.'), { code: 'MAIL_NOT_CONFIGURED' });
+  await config.transporter.sendMail({ from: config.from, to, subject, text, headers: { 'X-Auto-Response-Suppress': 'All' } });
+}
+function emailVerificationPage(res, status, title, message) {
+  const safeTitle = String(title).replace(/[&<>"]/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[ch]));
+  const safeMessage = String(message).replace(/[&<>"]/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[ch]));
+  res.writeHead(status, {
+    'Content-Type': 'text/html; charset=utf-8',
+    'Cache-Control': 'no-store, max-age=0',
+    'Referrer-Policy': 'no-referrer',
+    'X-Content-Type-Options': 'nosniff'
+  });
+  res.end('<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>' + safeTitle + '</title><body style="font:16px system-ui;max-width:560px;margin:12vh auto;padding:24px;background:#111827;color:#f9fafb"><h1>' + safeTitle + '</h1><p>' + safeMessage + '</p><p><a style="color:#93c5fd" href="/">Вернуться в Berserk Market</a></p></body></html>');
+}
+function validAppBaseUrl() {
+  try {
+    const base = new URL(String(process.env.APP_BASE_URL || '').trim());
+    if (base.protocol !== 'https:' && !(base.protocol === 'http:' && ['localhost','127.0.0.1'].includes(base.hostname))) return null;
+    return base;
+  } catch { return null; }
+}
+
 function createSecurityNotification(userId, type, title, message, details = {}) {
   try {
     db.prepare('INSERT INTO security_notifications(user_id,notification_type,title,message,details,created_at) VALUES(?,?,?,?,?,?)')
@@ -854,6 +907,113 @@ async function routeApi(req, res, url) {
 
   if (pathname === '/api/auth/me' && method === 'GET') return sendJson(res, 200, { user: publicUser(user) });
 
+  // BERSERK_EMAIL_CHANGE_V1: the current address remains active until the target mailbox proves ownership.
+  if (pathname === '/api/auth/email-change' && method === 'POST') {
+    requireAuth(user);
+    checkRateLimit(req, 'email-change', 4, 15 * 60_000);
+    const body = await readBody(req, 8_000);
+    const purpose = String(body.purpose || 'primary');
+    if (!['primary','backup'].includes(purpose)) return sendJson(res, 400, { error: 'Неизвестный тип адреса.' });
+    const targetEmail = String(body.email || '').trim().toLowerCase();
+    if (!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(targetEmail) || targetEmail.length > 254) {
+      return sendJson(res, 400, { error: 'Введите корректный email.' });
+    }
+    const account = db.prepare('SELECT email,backup_email,password_hash,totp_enabled FROM users WHERE id=?').get(user.id);
+    if (!account || !verifyPassword(String(body.password || ''), account.password_hash)) {
+      return sendJson(res, 401, { error: 'Неверный текущий пароль.' });
+    }
+    if (Number(account.totp_enabled) === 1 && !consumeTotpOrRecoveryCode(user.id, body.totpCode)) {
+      return sendJson(res, 401, { error: 'Требуется актуальный код 2FA или резервный код.' });
+    }
+    if (purpose === 'primary' && targetEmail === account.email.toLowerCase()) {
+      return sendJson(res, 409, { error: 'Этот адрес уже является основным.' });
+    }
+    if (purpose === 'backup' && targetEmail === String(account.backup_email || '').toLowerCase()) {
+      return sendJson(res, 409, { error: 'Этот адрес уже указан как резервный.' });
+    }
+    const primaryOwner = db.prepare('SELECT id FROM users WHERE LOWER(email)=? AND id<>?').get(targetEmail, user.id);
+    const backupOwner = db.prepare('SELECT id FROM users WHERE LOWER(backup_email)=? AND id<>?').get(targetEmail, user.id);
+    if (primaryOwner || backupOwner || (purpose === 'backup' && targetEmail === account.email.toLowerCase())) {
+      return sendJson(res, 409, { error: 'Этот адрес уже используется другим аккаунтом или основным адресом.' });
+    }
+    const baseUrl = validAppBaseUrl();
+    if (!baseUrl || !getMailTransport()) {
+      return sendJson(res, 503, { error: 'Подтверждение email пока недоступно: владелец сайта ещё не настроил почтовый сервис и APP_BASE_URL.' });
+    }
+    const token = crypto.randomBytes(32).toString('base64url');
+    const tokenHash = hashToken(token);
+    const now = Date.now();
+    const expiresAt = now + 30 * 60_000;
+    db.prepare('DELETE FROM pending_email_changes WHERE expires_at<=?').run(now);
+    db.prepare(`INSERT INTO pending_email_changes(user_id,purpose,target_email,token_hash,expires_at,created_at)
+      VALUES(?,?,?,?,?,?) ON CONFLICT(user_id,purpose) DO UPDATE SET
+      target_email=excluded.target_email,token_hash=excluded.token_hash,expires_at=excluded.expires_at,created_at=excluded.created_at`)
+      .run(user.id, purpose, targetEmail, tokenHash, expiresAt, now);
+    const verifyUrl = new URL('/api/auth/email/verify', baseUrl);
+    verifyUrl.searchParams.set('token', token);
+    const subject = purpose === 'primary' ? 'Подтверждение нового email — Berserk Market' : 'Подтверждение резервного email — Berserk Market';
+    const message = [
+      'Здравствуйте!',
+      '',
+      purpose === 'primary' ? 'Вы запросили смену основного адреса Berserk Market.' : 'Вы запросили добавление или смену резервного адреса Berserk Market.',
+      'Чтобы подтвердить владение этим адресом, откройте ссылку:',
+      verifyUrl.toString(),
+      '',
+      'Ссылка действует 30 минут и может быть использована один раз.',
+      'Если вы не запрашивали это действие, просто проигнорируйте письмо.'
+    ].join('\\n');
+    try {
+      await sendTransactionalEmail({ to: targetEmail, subject, text: message });
+    } catch (error) {
+      db.prepare('DELETE FROM pending_email_changes WHERE user_id=? AND purpose=? AND token_hash=?').run(user.id, purpose, tokenHash);
+      console.error('email verification delivery failed:', error.code || error.message);
+      return sendJson(res, 503, { error: error.code === 'MAIL_NOT_CONFIGURED' ? 'Почтовый сервис не настроен.' : 'Не удалось отправить письмо подтверждения. Адрес не изменён.' });
+    }
+    logSecurityEvent(req, user.id, 'email_change_requested', { purpose });
+    createSecurityNotification(user.id, 'email_change_requested', 'Запрошено изменение email', 'На новый адрес отправлена ссылка подтверждения. Текущий адрес пока не изменён.', { purpose });
+    return sendJson(res, 200, { ok: true, expiresAt, message: 'Письмо подтверждения отправлено. Текущий адрес останется активным до подтверждения.' });
+  }
+
+  if (pathname === '/api/auth/email/verify' && method === 'GET') {
+    const token = String(url.searchParams.get('token') || '');
+    if (!/^[A-Za-z0-9_-]{43}$/.test(token)) return emailVerificationPage(res, 400, 'Ссылка некорректна', 'Проверьте ссылку из письма или запросите новую.');
+    const now = Date.now();
+    const pending = db.prepare('SELECT p.user_id,p.purpose,p.target_email,p.token_hash,p.expires_at,u.email AS old_email FROM pending_email_changes p JOIN users u ON u.id=p.user_id WHERE p.token_hash=? AND p.expires_at>?')
+      .get(hashToken(token), now);
+    if (!pending) return emailVerificationPage(res, 410, 'Ссылка недействительна', 'Ссылка уже использована, истекла или была заменена новым запросом.');
+    try {
+      db.exec('BEGIN IMMEDIATE');
+      const consumed = db.prepare('DELETE FROM pending_email_changes WHERE token_hash=? AND expires_at>?').run(pending.token_hash, now);
+      if (!consumed.changes) throw new Error('EMAIL_TOKEN_ALREADY_USED');
+      if (pending.purpose === 'primary') {
+        db.prepare('UPDATE users SET email=?,email_verified_at=?,email_changed_at=? WHERE id=?')
+          .run(pending.target_email, now, now, pending.user_id);
+      } else {
+        db.prepare('UPDATE users SET backup_email=?,backup_email_verified_at=?,backup_email_changed_at=? WHERE id=?')
+          .run(pending.target_email, now, now, pending.user_id);
+      }
+      db.exec('COMMIT');
+    } catch (error) {
+      try { db.exec('ROLLBACK'); } catch {}
+      if (String(error.message).includes('UNIQUE') || String(error.code || '').includes('CONSTRAINT')) {
+        return emailVerificationPage(res, 409, 'Адрес уже занят', 'Этот email уже используется другим аккаунтом. Текущий адрес не изменён.');
+      }
+      return emailVerificationPage(res, 409, 'Не удалось подтвердить адрес', 'Запрос уже обработан или больше не действителен. Попробуйте запросить новую ссылку.');
+    }
+    logSecurityEvent(req, pending.user_id, pending.purpose === 'primary' ? 'email_changed' : 'backup_email_verified', { purpose: pending.purpose });
+    createSecurityNotification(pending.user_id, 'email_changed', 'Адрес электронной почты подтверждён', pending.purpose === 'primary' ? 'Основной email аккаунта изменён после подтверждения нового адреса.' : 'Резервный email подтверждён.', { purpose: pending.purpose });
+    if (pending.purpose === 'primary' && pending.old_email) {
+      try {
+        await sendTransactionalEmail({
+          to: pending.old_email,
+          subject: 'Изменён основной email Berserk Market',
+          text: 'Основной адрес вашего аккаунта Berserk Market был изменён после подтверждения нового адреса. Если это сделали не вы, немедленно войдите в аккаунт, завершите неизвестные сессии и смените пароль.'
+        });
+      } catch (error) { console.error('old email change alert failed:', error.code || error.message); }
+    }
+    return emailVerificationPage(res, 200, 'Email подтверждён', pending.purpose === 'primary' ? 'Новый основной адрес успешно установлен. Постоянный ID аккаунта, заказы и история сохранены.' : 'Резервный адрес успешно подтверждён.');
+  }
+
   // BERSERK_ACCOUNT_PROFILE_V1: profile fields are separate from immutable account identity.
   if (pathname === '/api/auth/profile' && method === 'GET') {
     requireAuth(user);
@@ -862,6 +1022,8 @@ async function routeApi(req, res, url) {
       email: profile.email,
       backupEmail: profile.backup_email || '',
       backupEmailVerified: Boolean(profile.backup_email_verified_at),
+      emailVerified: Boolean(profile.email_verified_at),
+      pendingEmailChange: db.prepare('SELECT purpose,target_email,expires_at FROM pending_email_changes WHERE user_id=? AND expires_at>? ORDER BY created_at DESC LIMIT 2').all(user.id, Date.now()).map(item => ({ purpose: item.purpose, targetEmail: item.target_email, expiresAt: item.expires_at })),
       displayName: profile.display_name || '',
       bio: profile.bio || ''
     });
