@@ -915,7 +915,7 @@ async function routeApi(req, res, url) {
     const purpose = String(body.purpose || 'primary');
     if (!['primary','backup'].includes(purpose)) return sendJson(res, 400, { error: 'Неизвестный тип адреса.' });
     const targetEmail = String(body.email || '').trim().toLowerCase();
-    if (!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(targetEmail) || targetEmail.length > 254) {
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(targetEmail) || targetEmail.length > 254) {
       return sendJson(res, 400, { error: 'Введите корректный email.' });
     }
     const account = db.prepare('SELECT email,backup_email,password_hash,totp_enabled FROM users WHERE id=?').get(user.id);
@@ -961,7 +961,7 @@ async function routeApi(req, res, url) {
       '',
       'Ссылка действует 30 минут и может быть использована один раз.',
       'Если вы не запрашивали это действие, просто проигнорируйте письмо.'
-    ].join('\\n');
+    ].join('\n');
     try {
       await sendTransactionalEmail({ to: targetEmail, subject, text: message });
     } catch (error) {
@@ -1017,7 +1017,7 @@ async function routeApi(req, res, url) {
   // BERSERK_ACCOUNT_PROFILE_V1: profile fields are separate from immutable account identity.
   if (pathname === '/api/auth/profile' && method === 'GET') {
     requireAuth(user);
-    const profile = db.prepare('SELECT email,backup_email,backup_email_verified_at,display_name,bio FROM users WHERE id=?').get(user.id);
+    const profile = db.prepare('SELECT email,email_verified_at,backup_email,backup_email_verified_at,display_name,bio FROM users WHERE id=?').get(user.id);
     return sendJson(res, 200, {
       email: profile.email,
       backupEmail: profile.backup_email || '',
