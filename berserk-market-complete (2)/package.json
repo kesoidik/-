@@ -3,6 +3,13 @@
   "version": "2.0.0",
   "private": true,
   "description": "Berserk Market with persistent accounts, orders and owner-only admin",
-  "engines": { "node": ">=22.16.0" },
-  "scripts": { "start": "node server.js" }
+  "engines": {
+    "node": ">=22.16.0"
+  },
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "@simplewebauthn/server": "14.1.0"
+  }
 }
