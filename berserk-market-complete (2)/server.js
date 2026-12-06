@@ -2117,7 +2117,7 @@ async function routeApi(req, res, url) {
     return sendJson(res, 200, { ok: true });
   }
 
-  if (pathname === '/api/settings' && method === 'GET') return sendJson(res, 200, { tonAddress: getTonAddress(), contactLinks: getContactLinks(), depositWallets: getDepositWallets() });
+  if (pathname === '/api/settings' && method === 'GET') return sendJson(res, 200, { tonAddress: getTonAddress(), contactLinks: getContactLinks(), depositWallets: user?.role === 'admin' ? getDepositWallets() : getDepositWallets().filter(wallet => wallet.enabled) });
   if (pathname === '/api/settings' && method === 'PUT') {
     requireAdmin(user);
     const body = await readBody(req, 32_000);
