@@ -32,11 +32,110 @@ let orders = [];
 let activePaymentPoll = null;
 let currentUser = null;
 
+let sessionInvalidationHandled = false;
+let rootWebAuthnPromptActive = false;
+
+function base64UrlToBytes(value) {
+  const normalized = String(value || '').replace(/-/g, '+').replace(/_/g, '/');
+  const padded = normalized + '='.repeat((4 - normalized.length % 4) % 4);
+  const binary = atob(padded);
+  return Uint8Array.from(binary, character => character.charCodeAt(0));
+}
+
+function bytesToBase64Url(value) {
+  const bytes = value instanceof ArrayBuffer
+    ? new Uint8Array(value)
+    : new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+  let binary = '';
+  for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(offset, Math.min(offset + 0x8000, bytes.length)));
+  }
+  return btoa(binary).replace(/=/g, '').replace(/\\+/g, '-').replace(/\\//g, '_');
+}
+
+function decodeWebAuthnPublicKeyOptions(options) {
+  const decoded = { ...options, challenge: base64UrlToBytes(options.challenge) };
+  if (decoded.user?.id) decoded.user = { ...decoded.user, id: base64UrlToBytes(decoded.user.id) };
+  for (const key of ['allowCredentials', 'excludeCredentials']) {
+    if (Array.isArray(decoded[key])) {
+      decoded[key] = decoded[key].map(item => ({ ...item, id: base64UrlToBytes(item.id) }));
+    }
+  }
+  return decoded;
+}
+
+function serializeWebAuthnCredential(credential) {
+  const response = credential.response;
+  const responseData = {
+    clientDataJSON: bytesToBase64Url(response.clientDataJSON)
+  };
+  if (response.attestationObject) {
+    responseData.attestationObject = bytesToBase64Url(response.attestationObject);
+    if (typeof response.getTransports === 'function') responseData.transports = response.getTransports();
+  } else {
+    responseData.authenticatorData = bytesToBase64Url(response.authenticatorData);
+    responseData.signature = bytesToBase64Url(response.signature);
+    responseData.userHandle = response.userHandle ? bytesToBase64Url(response.userHandle) : null;
+  }
+  return {
+    id: credential.id,
+    rawId: bytesToBase64Url(credential.rawId),
+    type: credential.type,
+    authenticatorAttachment: credential.authenticatorAttachment || null,
+    response: responseData,
+    clientExtensionResults: credential.getClientExtensionResults?.() || {}
+  };
+}
+
+async function obtainRootWebAuthnProof(challengeData) {
+  if (rootWebAuthnPromptActive) throw new Error('Подтверждение устройства уже выполняется в другом запросе. Повторите действие.');
+  if (!window.PublicKeyCredential || !navigator.credentials) {
+    throw new Error('Этот браузер не поддерживает WebAuthn. Используйте актуальный Chrome, Edge или Firefox на HTTPS/localhost.');
+  }
+  rootWebAuthnPromptActive = true;
+  try {
+    const credential = await navigator.credentials.get({
+      publicKey: decodeWebAuthnPublicKeyOptions(challengeData.options)
+    });
+    if (!credential) throw new Error('Подтверждение устройства отменено.');
+    const result = await apiRequest('/api/auth/root-webauthn/assert', {
+      method: 'POST',
+      body: JSON.stringify({
+        challengeId: challengeData.challengeId,
+        credential: serializeWebAuthnCredential(credential)
+      })
+    });
+    if (!result.proof) throw new Error('Сервер не выдал подтверждение корневой сессии.');
+    return result.proof;
+  } catch (error) {
+    if (error?.name === 'NotAllowedError') throw new Error('Подтверждение устройства отменено или истекло.');
+    throw error;
+  } finally {
+    rootWebAuthnPromptActive = false;
+  }
+}
+
+function handleInvalidatedSession(message) {
+  if (!currentUser || sessionInvalidationHandled) return;
+  sessionInvalidationHandled = true;
+  currentUser = null;
+  isAdmin = false;
+  orders = [];
+  refreshAccountUI();
+  document.getElementById('adminLogin').style.display = 'none';
+  document.getElementById('adminDashboard').style.display = 'none';
+  closeForm();
+  renderMyOrders();
+  navigateTo('account');
+  showToast(message || 'Текущая сессия завершена. Войдите в аккаунт заново.', 'error');
+}
+
 async function apiRequest(path, options = {}) {
-  const headers = { ...(options.body ? { 'Content-Type': 'application/json' } : {}), ...(options.headers || {}) };
+  const { __rootRetry = false, ...fetchOptions } = options;
+  const headers = { ...(fetchOptions.body ? { 'Content-Type': 'application/json' } : {}), ...(fetchOptions.headers || {}) };
   let response;
   try {
-    response = await fetch(path, { ...options, headers, credentials: 'same-origin' });
+    response = await fetch(path, { ...fetchOptions, headers, credentials: 'same-origin' });
   } catch (error) {
     throw new Error('Сервер сайта недоступен. Хостинг должен запускать проект как Node.js-приложение, а не только раздавать HTML-файлы.');
   }
@@ -46,9 +145,23 @@ async function apiRequest(path, options = {}) {
     data = await response.json().catch(() => ({}));
   } else {
     const raw = await response.text().catch(() => '');
-    if (response.status === 404 || /<!doctype html|<html[\s>]/i.test(raw)) {
+    if (response.status === 404 || /<!doctype html|<html[\\s>]/i.test(raw)) {
       throw new Error('Серверная часть не найдена на этом адресе. Сейчас хостинг, похоже, отдаёт только статические файлы. Нужен запуск Node.js-команды npm start.');
     }
+  }
+
+  if (response.status === 428 && data.rootWebAuthnRequired && !__rootRetry) {
+    const proof = await obtainRootWebAuthnProof(data.rootWebAuthn || {});
+    return apiRequest(path, {
+      ...fetchOptions,
+      headers: { ...headers, 'X-BM-Root-Proof': proof },
+      __rootRetry: true
+    });
+  }
+
+  if (response.status === 401 && data.sessionInvalid === true) {
+    handleInvalidatedSession(data.error);
+    throw new Error(data.error || 'Текущая сессия завершена. Войдите заново.');
   }
   if (!response.ok) throw new Error(data.error || `Ошибка сервера (${response.status})`);
   if (!contentType.includes('application/json')) {
@@ -56,7 +169,6 @@ async function apiRequest(path, options = {}) {
   }
   return data;
 }
-
 
 // ===================== INIT =====================
 document.addEventListener('DOMContentLoaded', async () => {
