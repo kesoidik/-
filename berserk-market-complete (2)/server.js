@@ -763,10 +763,10 @@ async function routeApi(req, res, url) {
 
   // A copied root-session cookie is not enough: every mutating request from the owner's
   // root session must carry a fresh, path-bound WebAuthn assertion from its registered authenticator.
-  const ownerRootSession = Boolean(user && Number(user.id) === OWNER_USER_ID && user.root_session_id && user.session_id === user.root_session_id);
+  const rootSession = Boolean(user && user.root_session_id && user.session_id === user.root_session_id);
   const mutatingMethod = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method);
   const passkeyBootstrapPaths = new Set(['/api/auth/logout', '/api/auth/passkeys/register-options', '/api/auth/passkeys/register-verify']);
-  if (ownerRootSession && mutatingMethod && !passkeyBootstrapPaths.has(pathname)) {
+  if (rootSession && mutatingMethod && !passkeyBootstrapPaths.has(pathname)) {
     const passkeyCount = Number(db.prepare('SELECT COUNT(*) AS count FROM passkeys WHERE user_id=?').get(user.id).count);
     if (!passkeyCount) return sendJson(res, 428, { error: 'Для корневой сессии сначала зарегистрируйте ключ доступа Windows Hello или FIDO2 в разделе безопасности аккаунта.' });
     let proof;
@@ -816,11 +816,11 @@ async function routeApi(req, res, url) {
     requireAuth(user);
     const row = db.prepare('SELECT totp_enabled FROM users WHERE id=?').get(user.id);
     const passkeys = db.prepare('SELECT credential_id,created_at,last_used_at,device_type,backed_up FROM passkeys WHERE user_id=? ORDER BY created_at ASC').all(user.id);
-    return sendJson(res, 200, { enabled: passkeys.length > 0, count: passkeys.length, totpEnabled: Number(row?.totp_enabled || 0) === 1, passkeys: passkeys.map((item, index) => ({ id: item.credential_id.slice(0, 16), label: `Ключ доступа ${index + 1}`, createdAt: item.created_at, lastUsedAt: item.last_used_at, deviceType: item.device_type, backedUp: Boolean(item.backed_up) })), rootSession: Number(user.id) === OWNER_USER_ID && user.root_session_id === user.session_id });
+    return sendJson(res, 200, { enabled: passkeys.length > 0, count: passkeys.length, totpEnabled: Number(row?.totp_enabled || 0) === 1, passkeys: passkeys.map((item, index) => ({ id: item.credential_id.slice(0, 16), label: `Ключ доступа ${index + 1}`, createdAt: item.created_at, lastUsedAt: item.last_used_at, deviceType: item.device_type, backedUp: Boolean(item.backed_up) })), rootSession: Boolean(user.root_session_id && user.root_session_id === user.session_id) });
   }
 
   if (pathname === '/api/auth/passkeys/register-options' && method === 'POST') {
-    requireAuth(user); requireAdmin(user);
+    requireAuth(user);
     checkRateLimit(req, 'passkey-register', 5);
     const body = await readBody(req, 12_000);
     const account = db.prepare('SELECT email,password_hash,totp_enabled FROM users WHERE id=?').get(user.id);
@@ -844,7 +844,7 @@ async function routeApi(req, res, url) {
   }
 
   if (pathname === '/api/auth/passkeys/register-verify' && method === 'POST') {
-    requireAuth(user); requireAdmin(user);
+    requireAuth(user);
     const body = await readBody(req, 32_000);
     const pending = db.prepare("SELECT * FROM webauthn_challenges WHERE request_id=? AND user_id=? AND session_id=? AND purpose='register'").get(String(body.requestId || ''), user.id, user.session_id);
     if (!pending || Number(pending.expires_at) <= Date.now()) return sendJson(res, 401, { error: 'Запрос регистрации ключа истёк. Начните заново.' });
@@ -874,7 +874,7 @@ async function routeApi(req, res, url) {
   }
 
   if (pathname === '/api/auth/root-proof/options' && method === 'GET') {
-    requireAuth(user); requireAdmin(user);
+    requireAuth(user);
     if (!user.root_session_id || user.root_session_id !== user.session_id) return sendJson(res, 403, { error: 'Подтверждение корневой сессии недоступно для этого устройства.' });
     const targetMethod = String(url.searchParams.get('method') || '').toUpperCase();
     const targetPath = String(url.searchParams.get('path') || '');
