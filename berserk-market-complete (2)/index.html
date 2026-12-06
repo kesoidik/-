@@ -303,8 +303,23 @@
               <label>Адрес TON-кошелька</label>
               <input type="text" id="tonPaymentAddress" spellcheck="false" autocomplete="off" style="width:100%;font-family:monospace;font-size:0.85rem;">
             </div>
-            <button type="button" id="saveTonAddressBtn" class="btn btn-primary">Сохранить адрес</button>
+            <button type="button" id="saveTonAddressBtn" class="btn btn-primary">Сохранить адрес TON</button>
             <span id="tonAddressSaved" style="margin-left:10px;color:var(--success);display:none;font-size:0.9rem;">Сохранено</span>
+            <div style="margin-top:22px;padding-top:18px;border-top:1px solid var(--border);">
+              <h3 style="margin:0 0 7px;font-size:1.02rem;">Кошельки для пополнения</h3>
+              <p style="color:var(--text-muted);font-size:.86rem;margin:0 0 12px;">Добавляй адрес отдельно для каждой пары «актив + сеть». Пока это настройка адресов для отображения покупателям; автоматическое подтверждение депозитов для каждой сети подключается отдельно.</p>
+              <div id="depositWalletList" style="display:grid;gap:9px;margin-bottom:14px;"></div>
+              <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:9px;align-items:end;">
+                <div class="form-group" style="margin:0;"><label for="depositWalletAsset">Актив</label><select id="depositWalletAsset" style="width:100%;"><option>USDT</option><option>USDC</option><option>TON</option><option>SOL</option><option>ETH</option><option>BNB</option><option>TRX</option></select></div>
+                <div class="form-group" style="margin:0;"><label for="depositWalletNetwork">Сеть</label><select id="depositWalletNetwork" style="width:100%;"><option value="TON">TON</option><option value="SOL">Solana</option><option value="TRX">TRON</option><option value="ETH">Ethereum</option><option value="BNB">BNB Smart Chain</option><option value="BASE">Base</option></select></div>
+                <div class="form-group" style="margin:0;grid-column:span 2;"><label for="depositWalletAddress">Адрес кошелька</label><input id="depositWalletAddress" type="text" spellcheck="false" autocomplete="off" placeholder="Вставь адрес кошелька" style="width:100%;font-family:monospace;font-size:.82rem;"></div>
+              </div>
+              <div style="display:flex;gap:9px;flex-wrap:wrap;margin-top:10px;">
+                <button type="button" id="addDepositWalletBtn" class="btn btn-outline">Добавить адрес</button>
+                <button type="button" id="saveDepositWalletsBtn" class="btn btn-primary">Сохранить кошельки</button>
+                <span id="depositWalletSaved" style="color:var(--success);display:none;align-self:center;font-size:.9rem;">Сохранено</span>
+              </div>
+            </div>
           </div>
           <section class="admin-settings glass" id="adminUsersPanel" style="margin:20px 0;padding:18px 20px;">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
