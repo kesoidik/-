@@ -1621,7 +1621,7 @@ async function logout() {
   showToast('Вы вышли из аккаунта', 'success');
 }
 
-async let adminAuditBefore = null;
+let adminAuditBefore = null;
 async function loadAdminAudit(reset = true) {
   const status = document.getElementById('adminAuditStatus');
   const body = document.getElementById('adminAuditTableBody');
