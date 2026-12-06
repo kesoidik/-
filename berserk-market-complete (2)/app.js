@@ -37,7 +37,7 @@ async function apiRequest(path, options = {}) {
   const requestMethod = String(options.method || 'GET').toUpperCase();
   const requestPath = String(path).split('?')[0];
   const passkeyExemptPaths = ['/api/auth/logout', '/api/auth/passkeys/register-options', '/api/auth/passkeys/register-verify'];
-  if (currentUser?.isAdmin && currentUser?.isRootSession && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(requestMethod) && !passkeyExemptPaths.includes(requestPath)) {
+  if (currentUser?.isRootSession && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(requestMethod) && !passkeyExemptPaths.includes(requestPath)) {
     headers['X-BM-Passkey-Proof'] = JSON.stringify(await createRootPasskeyProof(requestPath, requestMethod));
   }
   let response;
@@ -1012,8 +1012,8 @@ async function loadPasskeyStatus() {
   const status = document.getElementById('passkeySecurityStatus');
   const button = document.getElementById('passkeyRegisterBtn');
   if (!panel || !currentUser) return;
-  panel.style.display = currentUser.isAdmin && currentUser.isRootSession ? 'block' : 'none';
-  if (!currentUser.isAdmin || !currentUser.isRootSession) return;
+  panel.style.display = currentUser.isRootSession ? 'block' : 'none';
+  if (!currentUser.isRootSession) return;
   try {
     const data = await apiRequest('/api/auth/passkeys/status');
     if (status) status.textContent = data.count
