@@ -1357,7 +1357,10 @@ async function routeApi(req, res, url) {
     return sendJson(res, 200, { ok: true }, { 'Set-Cookie': sessionCookie('', 0) });
   }
 
-  if (pathname === '/api/products' && method === 'GET') return sendJson(res, 200, { products: listProducts(user?.role === 'admin') });
+  if (pathname === '/api/products' && method === 'GET') {
+    if (user?.role === 'admin') await requireAdmin(req, user);
+    return sendJson(res, 200, { products: listProducts(user?.role === 'admin') });
+  }
   if (pathname === '/api/products' && method === 'POST') {
     await requireAdmin(req, user);
     const body = await readBody(req);
@@ -1419,6 +1422,7 @@ async function routeApi(req, res, url) {
   }
 
   if (pathname === '/api/orders' && method === 'GET') {
+    if (user?.role === 'admin') await requireAdmin(req, user);
     const guestHash = guestTokenHash(req);
     let rows;
     if (user?.role === 'admin') {
@@ -1516,6 +1520,9 @@ async function routeApi(req, res, url) {
     const action = orderMatch[2] || '';
     const order = getOrder(orderId);
     if (!order) return sendJson(res, 404, { error: 'Заказ не найден' });
+    if (user?.role === 'admin' && (method === 'GET' || action === 'check-payment' || method === 'PATCH')) {
+      await requireAdmin(req, user);
+    }
     if (!orderBelongsTo(orderId, user, guestTokenHash(req))) return sendJson(res, 403, { error: 'Нет доступа к этому заказу' });
     if (method === 'GET' && !action) return sendJson(res, 200, { order });
     if (method === 'POST' && action === 'check-payment') {
