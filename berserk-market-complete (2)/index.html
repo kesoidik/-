@@ -160,6 +160,17 @@
               </div>
             </div>            <p id="securitySessionsStatus" role="status" aria-live="polite" style="color:var(--text-muted);font-size:.82rem;margin:12px 0;">Загрузка списка устройств…</p>
             <div id="securitySessionsList" style="display:grid;gap:10px;"></div>
+            <div style="margin-top:22px;padding-top:18px;border-top:1px solid var(--border, rgba(255,255,255,.12));">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+                <div>
+                  <h3 style="margin:0 0 5px;">История безопасности</h3>
+                  <p style="color:var(--text-muted);font-size:.82rem;margin:0;">Последние входы и изменения сессий в этом аккаунте.</p>
+                </div>
+                <button type="button" id="securityEventsRefreshBtn" class="btn btn-outline">Обновить журнал</button>
+              </div>
+              <p id="securityEventsStatus" role="status" aria-live="polite" style="color:var(--text-muted);font-size:.82rem;margin:10px 0;">Загрузка событий…</p>
+              <div id="securityEventsList" style="display:grid;gap:8px;"></div>
+            </div>
           </section>
           <h3 style="margin:24px 0 12px;">Мои заказы</h3>
           <div id="myOrdersList"><p class="empty-state">Заказов пока нет.</p></div>
