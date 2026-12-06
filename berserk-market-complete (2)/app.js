@@ -614,7 +614,27 @@ function navigateTo(page) {
   if (page === 'account') refreshAccountUI();
 }
 
+async function requestAccountPasswordReset() {
+  const emailField = document.getElementById('authEmail');
+  const email = String(emailField?.value || '').trim() || String(window.prompt('Введите email, привязанный к аккаунту:') || '').trim();
+  if (!email) return;
+  const button = document.getElementById('authPasswordResetBtn');
+  if (button) button.disabled = true;
+  try {
+    const result = await apiRequest('/api/auth/password-reset/request', {
+      method: 'POST',
+      body: JSON.stringify({ email })
+    });
+    showToast(result.message || 'Если адрес подтверждён, инструкция будет отправлена.', 'success');
+  } catch (error) {
+    showToast(error.message, 'error');
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
 function setupAccount() {
+  document.getElementById('authPasswordResetBtn')?.addEventListener('click', requestAccountPasswordReset);
   document.getElementById('authModeToggle')?.addEventListener('click', () => {
     authRegisterMode = !authRegisterMode;
     const title = document.getElementById('authTitle');
@@ -624,6 +644,8 @@ function setupAccount() {
     button.textContent = authRegisterMode ? 'Зарегистрироваться' : 'Войти';
     toggle.textContent = authRegisterMode ? 'Уже есть аккаунт? Войти' : 'Нет аккаунта? Зарегистрироваться';
     document.getElementById('authPassword').setAttribute('autocomplete', authRegisterMode ? 'new-password' : 'current-password');
+    const resetButton = document.getElementById('authPasswordResetBtn');
+    if (resetButton) resetButton.style.display = authRegisterMode ? 'none' : '';
   });
   document.getElementById('authForm')?.addEventListener('submit', async event => {
     event.preventDefault();
