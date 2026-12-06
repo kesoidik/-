@@ -837,6 +837,32 @@ function listProducts(includeHidden = false) {
 function getTonAddress() {
   return db.prepare('SELECT value FROM settings WHERE key=?').get('tonAddress')?.value || DEFAULT_TON_ADDRESS;
 }
+const DEPOSIT_NETWORKS = ['SOL', 'ETH', 'BNB', 'TRX', 'TON', 'BASE'];
+const DEPOSIT_ASSETS = ['USDT', 'USDC', 'TON', 'SOL', 'ETH', 'BNB', 'TRX'];
+function getDepositWallets() {
+  const raw = db.prepare('SELECT value FROM settings WHERE key=?').get('depositWallets')?.value;
+  if (!raw) return [{ network: 'TON', asset: 'TON', address: getTonAddress(), enabled: true }];
+  try {
+    const wallets = JSON.parse(raw);
+    return Array.isArray(wallets) ? wallets : [];
+  } catch { return []; }
+}
+function cleanDepositWallets(raw) {
+  if (!Array.isArray(raw) || raw.length > 30) throw Object.assign(new Error('Добавьте не более 30 адресов'), { status: 400 });
+  const seen = new Set();
+  return raw.map((item, index) => {
+    const network = String(item?.network || '').trim().toUpperCase();
+    const asset = String(item?.asset || '').trim().toUpperCase();
+    const address = String(item?.address || '').trim();
+    if (!DEPOSIT_NETWORKS.includes(network)) throw Object.assign(new Error('Неизвестная сеть в адресе №' + (index + 1)), { status: 400 });
+    if (!DEPOSIT_ASSETS.includes(asset)) throw Object.assign(new Error('Неизвестный актив в адресе №' + (index + 1)), { status: 400 });
+    if (!validateWallet(address, network)) throw Object.assign(new Error('Некорректный адрес ' + network + ' в записи №' + (index + 1)), { status: 400 });
+    const key = network + ':' + asset;
+    if (seen.has(key)) throw Object.assign(new Error('Адрес для ' + asset + ' в сети ' + network + ' уже добавлен'), { status: 400 });
+    seen.add(key);
+    return { network, asset, address, enabled: item?.enabled !== false };
+  });
+}
 function randomOrderId() { return `ORD-${crypto.randomBytes(7).toString('hex').toUpperCase()}`; }
 function randomMemo() { return crypto.randomBytes(8).toString('hex').toUpperCase(); }
 function getOrder(id) {
@@ -2091,7 +2117,7 @@ async function routeApi(req, res, url) {
     return sendJson(res, 200, { ok: true });
   }
 
-  if (pathname === '/api/settings' && method === 'GET') return sendJson(res, 200, { tonAddress: getTonAddress(), contactLinks: getContactLinks() });
+  if (pathname === '/api/settings' && method === 'GET') return sendJson(res, 200, { tonAddress: getTonAddress(), contactLinks: getContactLinks(), depositWallets: getDepositWallets() });
   if (pathname === '/api/settings' && method === 'PUT') {
     requireAdmin(user);
     const body = await readBody(req, 32_000);
@@ -2104,12 +2130,19 @@ async function routeApi(req, res, url) {
       try { contactLinks = cleanContactLinks(body.contactLinks); }
       catch (error) { return sendJson(res, error.status || 400, { error: error.message }); }
     }
-    const updatedSettings = { tonAddress, contactLinks };
+    let depositWallets = getDepositWallets();
+    if (Object.hasOwn(body, 'depositWallets')) {
+      try { depositWallets = cleanDepositWallets(body.depositWallets); }
+      catch (error) { return sendJson(res, error.status || 400, { error: error.message }); }
+    }
+    const updatedSettings = { tonAddress, contactLinks, depositWallets };
+    const previousAuditSettings = { ...previousSettings, depositWallets: getDepositWallets() };
     db.exec('BEGIN IMMEDIATE');
     try {
       saveSetting.run('tonAddress', tonAddress);
       if (Object.hasOwn(body, 'contactLinks')) saveSetting.run('contactLinks', JSON.stringify(contactLinks));
-      recordAdminAudit(user.id, 'settings_updated', 'site_settings', 'global', previousSettings, updatedSettings);
+      if (Object.hasOwn(body, 'depositWallets')) saveSetting.run('depositWallets', JSON.stringify(depositWallets));
+      recordAdminAudit(user.id, 'settings_updated', 'site_settings', 'global', previousAuditSettings, updatedSettings);
       db.exec('COMMIT');
     } catch (error) { db.exec('ROLLBACK'); throw error; }
     return sendJson(res, 200, updatedSettings);
