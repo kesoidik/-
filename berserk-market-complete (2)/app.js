@@ -32,11 +32,217 @@ let orders = [];
 let activePaymentPoll = null;
 let currentUser = null;
 
+let sessionInvalidationHandled = false;
+let rootWebAuthnPromptActive = false;
+
+function base64UrlToBytes(value) {
+  const normalized = String(value || '').replace(/-/g, '+').replace(/_/g, '/');
+  const padded = normalized + '='.repeat((4 - normalized.length % 4) % 4);
+  const binary = atob(padded);
+  return Uint8Array.from(binary, character => character.charCodeAt(0));
+}
+
+function bytesToBase64Url(value) {
+  const bytes = value instanceof ArrayBuffer
+    ? new Uint8Array(value)
+    : new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+  let binary = '';
+  for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(offset, Math.min(offset + 0x8000, bytes.length)));
+  }
+  return btoa(binary).replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_');
+}
+
+const ROOT_BROWSER_KEY_DB_NAME = 'berserk-market-root-browser-keys';
+const ROOT_BROWSER_KEY_STORE = 'keys';
+
+function rootBrowserKeyStorageId() {
+  if (!currentUser?.id) throw new Error('Не удалось определить аккаунт для ключа браузера.');
+  return 'root-owner-' + String(currentUser.id);
+}
+
+function openRootBrowserKeyDatabase() {
+  if (!window.indexedDB) throw new Error('Этот браузер не поддерживает защищённое хранилище IndexedDB.');
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(ROOT_BROWSER_KEY_DB_NAME, 1);
+    request.onupgradeneeded = () => {
+      const db = request.result;
+      if (!db.objectStoreNames.contains(ROOT_BROWSER_KEY_STORE)) {
+        db.createObjectStore(ROOT_BROWSER_KEY_STORE);
+      }
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(new Error('Не удалось открыть локальное защищённое хранилище браузера.'));
+    request.onblocked = () => reject(new Error('Хранилище ключей занято другой вкладкой. Закройте лишние вкладки и повторите.'));
+  });
+}
+
+async function getRootBrowserPrivateKey() {
+  const db = await openRootBrowserKeyDatabase();
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction(ROOT_BROWSER_KEY_STORE, 'readonly');
+    const request = transaction.objectStore(ROOT_BROWSER_KEY_STORE).get(rootBrowserKeyStorageId());
+    let result;
+    request.onsuccess = () => { result = request.result || null; };
+    request.onerror = () => reject(new Error('Не удалось прочитать ключ исходного браузера.'));
+    transaction.oncomplete = () => { db.close(); resolve(result || null); };
+    transaction.onerror = () => { db.close(); reject(new Error('Ошибка чтения локального ключа браузера.')); };
+    transaction.onabort = () => { db.close(); reject(new Error('Чтение локального ключа браузера отменено.')); };
+  });
+}
+
+async function saveRootBrowserPrivateKey(privateKey) {
+  const db = await openRootBrowserKeyDatabase();
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction(ROOT_BROWSER_KEY_STORE, 'readwrite');
+    transaction.objectStore(ROOT_BROWSER_KEY_STORE).put(privateKey, rootBrowserKeyStorageId());
+    transaction.oncomplete = () => { db.close(); resolve(true); };
+    transaction.onerror = () => { db.close(); reject(new Error('Не удалось сохранить неэкспортируемый ключ в этом профиле браузера.')); };
+    transaction.onabort = () => { db.close(); reject(new Error('Сохранение ключа браузера было отменено.')); };
+  });
+}
+
+async function deleteRootBrowserPrivateKey() {
+  if (!window.indexedDB || !currentUser?.id) return;
+  const db = await openRootBrowserKeyDatabase();
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction(ROOT_BROWSER_KEY_STORE, 'readwrite');
+    transaction.objectStore(ROOT_BROWSER_KEY_STORE).delete(rootBrowserKeyStorageId());
+    transaction.oncomplete = () => { db.close(); resolve(true); };
+    transaction.onerror = () => { db.close(); reject(new Error('Не удалось удалить временный ключ браузера.')); };
+    transaction.onabort = () => { db.close(); reject(new Error('Удаление временного ключа браузера было отменено.')); };
+  });
+}
+
+async function createRootBrowserKeyPair() {
+  if (!window.crypto?.subtle) throw new Error('Web Crypto недоступен. Используйте актуальный браузер на HTTPS или localhost.');
+  // The temporary pair is exportable only in memory so the public JWK can be sent to the server.
+  // The private key is immediately re-imported as non-extractable before it is stored in this browser profile.
+  const pair = await crypto.subtle.generateKey(
+    { name: 'ECDSA', namedCurve: 'P-256' },
+    true,
+    ['sign', 'verify']
+  );
+  const publicKeyJwk = await crypto.subtle.exportKey('jwk', pair.publicKey);
+  const privateKeyPkcs8 = await crypto.subtle.exportKey('pkcs8', pair.privateKey);
+  const privateKey = await crypto.subtle.importKey(
+    'pkcs8',
+    privateKeyPkcs8,
+    { name: 'ECDSA', namedCurve: 'P-256' },
+    false,
+    ['sign']
+  );
+  return { publicKeyJwk, privateKey };
+}
+
+function decodeWebAuthnPublicKeyOptions(options) {
+  const decoded = { ...options, challenge: base64UrlToBytes(options.challenge) };
+  if (decoded.user?.id) decoded.user = { ...decoded.user, id: base64UrlToBytes(decoded.user.id) };
+  for (const key of ['allowCredentials', 'excludeCredentials']) {
+    if (Array.isArray(decoded[key])) {
+      decoded[key] = decoded[key].map(item => ({ ...item, id: base64UrlToBytes(item.id) }));
+    }
+  }
+  return decoded;
+}
+
+function serializeWebAuthnCredential(credential) {
+  const response = credential.response;
+  const responseData = {
+    clientDataJSON: bytesToBase64Url(response.clientDataJSON)
+  };
+  if (response.attestationObject) {
+    responseData.attestationObject = bytesToBase64Url(response.attestationObject);
+    if (typeof response.getTransports === 'function') responseData.transports = response.getTransports();
+  } else {
+    responseData.authenticatorData = bytesToBase64Url(response.authenticatorData);
+    responseData.signature = bytesToBase64Url(response.signature);
+    responseData.userHandle = response.userHandle ? bytesToBase64Url(response.userHandle) : null;
+  }
+  return {
+    id: credential.id,
+    rawId: bytesToBase64Url(credential.rawId),
+    type: credential.type,
+    authenticatorAttachment: credential.authenticatorAttachment || null,
+    response: responseData,
+    clientExtensionResults: credential.getClientExtensionResults?.() || {}
+  };
+}
+
+async function rotateCopiedRootBrowserProfile() {
+  const result = await apiRequest('/api/auth/root-webauthn/profile/rotate', {
+    method: 'POST',
+    body: '{}'
+  });
+  if (!result.demotedToOrdinaryBrowser) {
+    throw new Error('Сервер не подтвердил перевод этого браузера на обычные ограничения.');
+  }
+  showToast('Это другой профиль браузера. Для него включены собственные ограничения 2 часа и 7 дней.', 'warning');
+  window.location.reload();
+}
+
+async function obtainRootWebAuthnProof(challengeData) {
+  if (rootWebAuthnPromptActive) throw new Error('Подтверждение устройства уже выполняется в другом запросе. Повторите действие.');
+  if (!window.PublicKeyCredential || !navigator.credentials) {
+    throw new Error('Этот браузер не поддерживает WebAuthn. Используйте актуальный Chrome, Edge или Firefox на HTTPS/localhost.');
+  }
+  rootWebAuthnPromptActive = true;
+  try {
+    const browserPrivateKey = await getRootBrowserPrivateKey();
+    if (!browserPrivateKey) {
+      await rotateCopiedRootBrowserProfile();
+      throw new Error('Это подключение переведено на обычные ограничения безопасности.');
+    }
+    const browserChallenge = String(challengeData.browserChallenge || challengeData.options?.challenge || '');
+    if (!browserChallenge) throw new Error('Сервер не передал challenge для проверки профиля браузера.');
+    const browserSignatureBuffer = await crypto.subtle.sign(
+      { name: 'ECDSA', hash: 'SHA-256' },
+      browserPrivateKey,
+      base64UrlToBytes(browserChallenge)
+    );
+    const credential = await navigator.credentials.get({
+      publicKey: decodeWebAuthnPublicKeyOptions(challengeData.options)
+    });
+    if (!credential) throw new Error('Подтверждение устройства отменено.');
+    const result = await apiRequest('/api/auth/root-webauthn/assert', {
+      method: 'POST',
+      body: JSON.stringify({
+        challengeId: challengeData.challengeId,
+        credential: serializeWebAuthnCredential(credential),
+        browserSignature: bytesToBase64Url(browserSignatureBuffer)
+      })
+    });
+    if (!result.proof) throw new Error('Сервер не выдал подтверждение корневой сессии.');
+    return result.proof;
+  } catch (error) {
+    if (error?.name === 'NotAllowedError') throw new Error('Подтверждение устройства отменено или истекло.');
+    throw error;
+  } finally {
+    rootWebAuthnPromptActive = false;
+  }
+}
+
+function handleInvalidatedSession(message) {
+  if (!currentUser || sessionInvalidationHandled) return;
+  sessionInvalidationHandled = true;
+  currentUser = null;
+  isAdmin = false;
+  orders = [];
+  refreshAccountUI();
+  document.getElementById('adminLogin').style.display = 'none';
+  document.getElementById('adminDashboard').style.display = 'none';
+  closeForm();
+  renderMyOrders();
+  navigateTo('account');
+  showToast(message || 'Текущая сессия завершена. Войдите в аккаунт заново.', 'error');
+}
+
 async function apiRequest(path, options = {}) {
-  const headers = { ...(options.body ? { 'Content-Type': 'application/json' } : {}), ...(options.headers || {}) };
+  const { __rootRetry = false, ...fetchOptions } = options;
+  const headers = { ...(fetchOptions.body ? { 'Content-Type': 'application/json' } : {}), ...(fetchOptions.headers || {}) };
   let response;
   try {
-    response = await fetch(path, { ...options, headers, credentials: 'same-origin' });
+    response = await fetch(path, { ...fetchOptions, headers, credentials: 'same-origin' });
   } catch (error) {
     throw new Error('Сервер сайта недоступен. Хостинг должен запускать проект как Node.js-приложение, а не только раздавать HTML-файлы.');
   }
@@ -50,13 +256,26 @@ async function apiRequest(path, options = {}) {
       throw new Error('Серверная часть не найдена на этом адресе. Сейчас хостинг, похоже, отдаёт только статические файлы. Нужен запуск Node.js-команды npm start.');
     }
   }
+
+  if (response.status === 428 && data.rootWebAuthnRequired && !__rootRetry) {
+    const proof = await obtainRootWebAuthnProof(data.rootWebAuthn || {});
+    return apiRequest(path, {
+      ...fetchOptions,
+      headers: { ...headers, 'X-BM-Root-Proof': proof },
+      __rootRetry: true
+    });
+  }
+
+  if (response.status === 401 && data.sessionInvalid === true) {
+    handleInvalidatedSession(data.error);
+    throw new Error(data.error || 'Текущая сессия завершена. Войдите заново.');
+  }
   if (!response.ok) throw new Error(data.error || `Ошибка сервера (${response.status})`);
   if (!contentType.includes('application/json')) {
     throw new Error('Сервер вернул не JSON-ответ. Проверьте настройки Node.js-хостинга и маршруты /api.');
   }
   return data;
 }
-
 
 // ===================== INIT =====================
 document.addEventListener('DOMContentLoaded', async () => {
@@ -579,6 +798,7 @@ function setupAccount() {
       }
       if (!result.user) throw new Error('Сервер не завершил авторизацию. Повторите вход.');
       currentUser = result.user;
+      sessionInvalidationHandled = false;
       isAdmin = !!currentUser.isAdmin;
       document.getElementById('authPassword').value = '';
       if (authRegisterMode) {
@@ -611,6 +831,7 @@ function setupAccount() {
     if (codes) codes.textContent = '';
   });
   document.getElementById('sessionRenewalBtn')?.addEventListener('click', renewCurrentSession);
+  document.getElementById('rootWebAuthnRegisterBtn')?.addEventListener('click', registerRootWebAuthn);
 }
 
 function refreshAccountUI() {
@@ -632,6 +853,7 @@ function refreshAccountUI() {
   renderMyOrders();
   if (currentUser) {
     loadSecuritySessions();
+    loadRootWebAuthnStatus();
     loadAccountLoginLock();
     loadSessionRenewalStatus();
     loadTotpStatus();
@@ -932,6 +1154,116 @@ function renderSecuritySessions(data) {
   }).join('');
 }
 
+async function loadRootWebAuthnStatus() {
+  const box = document.getElementById('rootWebAuthnBox');
+  const status = document.getElementById('rootWebAuthnStatus');
+  const controls = document.getElementById('rootWebAuthnRegisterControls');
+  const button = document.getElementById('rootWebAuthnRegisterBtn');
+  if (!box || !currentUser) return;
+  if (status) status.textContent = 'Проверяем состояние ключа устройства…';
+  try {
+    const data = await apiRequest('/api/auth/root-webauthn/status');
+    if (!data.isRootSession) {
+      if (status) status.textContent = 'Эта сессия не является первоначальной корневой сессией. Она работает с обычными ограничениями безопасности.';
+      if (controls) controls.style.display = 'none';
+      return;
+    }
+    if (!data.rootClientKnown) {
+      if (status) status.textContent = 'Не удалось надёжно определить исходный браузер этой старой корневой сессии. Корневые привилегии отключены; это подключение работает с обычными ограничениями. Повторно привязать корневые права по скопированным cookie нельзя.';
+      if (controls) controls.style.display = 'none';
+      return;
+    }
+    if (!data.currentBrowserIsRoot) {
+      if (status) status.textContent = 'Это дополнительное браузерное подключение. Оно не получает права корневого браузера и действует с собственными ограничениями 2 часа и 7 дней.';
+      if (controls) controls.style.display = 'none';
+      return;
+    }
+    let localBrowserKey = null;
+    try {
+      localBrowserKey = await getRootBrowserPrivateKey();
+    } catch (error) {
+      if (status) status.textContent = error.message || 'Не удалось прочитать локальный ключ браузера.';
+      if (controls) controls.style.display = 'none';
+      return;
+    }
+    if (data.registered && localBrowserKey) {
+      if (status) status.textContent = 'Зарегистрированы оба ключа: WebAuthn устройства и неэкспортируемый ключ этого профиля браузера. Копии cookie в другом браузере недостаточно для корневых операций.';
+      if (controls) controls.style.display = 'none';
+      if (button) button.disabled = true;
+      return;
+    }
+    if (data.registered && !localBrowserKey) {
+      if (status) status.textContent = 'Сервер обнаружил, что в этом профиле нет закрытого ключа исходного браузера. Переводим подключение на собственный маркер и обычные ограничения…';
+      if (controls) controls.style.display = 'none';
+      await rotateCopiedRootBrowserProfile();
+      return;
+    } else {
+      if (status) status.textContent = 'Необходимо зарегистрировать ключ WebAuthn устройства и отдельный неэкспортируемый ключ этого профиля браузера. До этого корневые ограничения не обходятся.';
+    }
+    if (controls) controls.style.display = 'flex';
+    if (button) button.disabled = false;
+  } catch (error) {
+    if (status) status.textContent = error.message || 'Не удалось получить состояние ключа устройства.';
+  }
+}
+
+async function registerRootWebAuthn() {
+  const button = document.getElementById('rootWebAuthnRegisterBtn');
+  const status = document.getElementById('rootWebAuthnStatus');
+  const passwordInput = document.getElementById('rootWebAuthnPassword');
+  const totpInput = document.getElementById('rootWebAuthnTotpCode');
+  if (!button || !passwordInput) return;
+  if (!window.PublicKeyCredential || !navigator.credentials) {
+    showToast('Браузер не поддерживает WebAuthn. Используйте актуальный браузер на HTTPS или localhost.', 'error');
+    return;
+  }
+  const password = passwordInput.value;
+  const totpCode = String(totpInput?.value || '').trim();
+  if (!password) {
+    showToast('Введите текущий пароль для регистрации ключа.', 'error');
+    passwordInput.focus();
+    return;
+  }
+  button.disabled = true;
+  let browserKeySaved = false;
+  if (status) status.textContent = 'Подготавливаем регистрацию ключа устройства и браузерного профиля…';
+  try {
+    const start = await apiRequest('/api/auth/root-webauthn/register/options', {
+      method: 'POST',
+      body: JSON.stringify({ password, totpCode })
+    });
+    const browserKeyPair = await createRootBrowserKeyPair();
+    const credential = await navigator.credentials.create({
+      publicKey: decodeWebAuthnPublicKeyOptions(start.options)
+    });
+    if (!credential) throw new Error('Регистрация ключа устройства отменена.');
+    await saveRootBrowserPrivateKey(browserKeyPair.privateKey);
+    browserKeySaved = true;
+    const result = await apiRequest('/api/auth/root-webauthn/register/verify', {
+      method: 'POST',
+      body: JSON.stringify({
+        challengeId: start.challengeId,
+        credential: serializeWebAuthnCredential(credential),
+        browserPublicKeyJwk: browserKeyPair.publicKeyJwk
+      })
+    });
+    if (!result.registered || !result.browserKeyRegistered) {
+      throw new Error('Сервер не подтвердил регистрацию ключа устройства и браузерного профиля.');
+    }
+    passwordInput.value = '';
+    if (totpInput) totpInput.value = '';
+    showToast('Ключ устройства и исходный профиль браузера зарегистрированы.', 'success');
+    await loadRootWebAuthnStatus();
+  } catch (error) {
+    if (browserKeySaved) {
+      try { await deleteRootBrowserPrivateKey(); } catch {}
+    }
+    if (status) status.textContent = error.message || 'Не удалось зарегистрировать ключ.';
+    showToast(error.message || 'Не удалось зарегистрировать ключ устройства.', 'error');
+    button.disabled = false;
+  }
+}
+
 async function loadSecuritySessions() {
   const list = document.getElementById('securitySessionsList');
   const status = document.getElementById('securitySessionsStatus');
@@ -943,8 +1275,10 @@ async function loadSecuritySessions() {
     const data = await apiRequest('/api/auth/sessions');
     renderSecuritySessions(data);
   } catch (error) {
-    if (status) status.textContent = error.message || 'Не удалось загрузить список устройств.';
-    list.innerHTML = '<p class="empty-state">Не удалось получить список сессий. Нажмите «Обновить».</p>';
+    if (currentUser) {
+      if (status) status.textContent = error.message || 'Не удалось загрузить список устройств.';
+      list.innerHTML = '<p class="empty-state">Не удалось получить список сессий. Нажмите «Обновить».</p>';
+    }
   } finally {
     if (refreshButton) refreshButton.disabled = false;
   }
