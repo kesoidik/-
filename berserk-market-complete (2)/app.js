@@ -53,6 +53,88 @@ function bytesToBase64Url(value) {
   return btoa(binary).replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_');
 }
 
+const ROOT_BROWSER_KEY_DB_NAME = 'berserk-market-root-browser-keys';
+const ROOT_BROWSER_KEY_STORE = 'keys';
+
+function rootBrowserKeyStorageId() {
+  if (!currentUser?.id) throw new Error('Не удалось определить аккаунт для ключа браузера.');
+  return 'root-owner-' + String(currentUser.id);
+}
+
+function openRootBrowserKeyDatabase() {
+  if (!window.indexedDB) throw new Error('Этот браузер не поддерживает защищённое хранилище IndexedDB.');
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(ROOT_BROWSER_KEY_DB_NAME, 1);
+    request.onupgradeneeded = () => {
+      const db = request.result;
+      if (!db.objectStoreNames.contains(ROOT_BROWSER_KEY_STORE)) {
+        db.createObjectStore(ROOT_BROWSER_KEY_STORE);
+      }
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(new Error('Не удалось открыть локальное защищённое хранилище браузера.'));
+    request.onblocked = () => reject(new Error('Хранилище ключей занято другой вкладкой. Закройте лишние вкладки и повторите.'));
+  });
+}
+
+async function getRootBrowserPrivateKey() {
+  const db = await openRootBrowserKeyDatabase();
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction(ROOT_BROWSER_KEY_STORE, 'readonly');
+    const request = transaction.objectStore(ROOT_BROWSER_KEY_STORE).get(rootBrowserKeyStorageId());
+    let result;
+    request.onsuccess = () => { result = request.result || null; };
+    request.onerror = () => reject(new Error('Не удалось прочитать ключ исходного браузера.'));
+    transaction.oncomplete = () => { db.close(); resolve(result || null); };
+    transaction.onerror = () => { db.close(); reject(new Error('Ошибка чтения локального ключа браузера.')); };
+    transaction.onabort = () => { db.close(); reject(new Error('Чтение локального ключа браузера отменено.')); };
+  });
+}
+
+async function saveRootBrowserPrivateKey(privateKey) {
+  const db = await openRootBrowserKeyDatabase();
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction(ROOT_BROWSER_KEY_STORE, 'readwrite');
+    transaction.objectStore(ROOT_BROWSER_KEY_STORE).put(privateKey, rootBrowserKeyStorageId());
+    transaction.oncomplete = () => { db.close(); resolve(true); };
+    transaction.onerror = () => { db.close(); reject(new Error('Не удалось сохранить неэкспортируемый ключ в этом профиле браузера.')); };
+    transaction.onabort = () => { db.close(); reject(new Error('Сохранение ключа браузера было отменено.')); };
+  });
+}
+
+async function deleteRootBrowserPrivateKey() {
+  if (!window.indexedDB || !currentUser?.id) return;
+  const db = await openRootBrowserKeyDatabase();
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction(ROOT_BROWSER_KEY_STORE, 'readwrite');
+    transaction.objectStore(ROOT_BROWSER_KEY_STORE).delete(rootBrowserKeyStorageId());
+    transaction.oncomplete = () => { db.close(); resolve(true); };
+    transaction.onerror = () => { db.close(); reject(new Error('Не удалось удалить временный ключ браузера.')); };
+    transaction.onabort = () => { db.close(); reject(new Error('Удаление временного ключа браузера было отменено.')); };
+  });
+}
+
+async function createRootBrowserKeyPair() {
+  if (!window.crypto?.subtle) throw new Error('Web Crypto недоступен. Используйте актуальный браузер на HTTPS или localhost.');
+  // The temporary pair is exportable only in memory so the public JWK can be sent to the server.
+  // The private key is immediately re-imported as non-extractable before it is stored in this browser profile.
+  const pair = await crypto.subtle.generateKey(
+    { name: 'ECDSA', namedCurve: 'P-256' },
+    true,
+    ['sign', 'verify']
+  );
+  const publicKeyJwk = await crypto.subtle.exportKey('jwk', pair.publicKey);
+  const privateKeyPkcs8 = await crypto.subtle.exportKey('pkcs8', pair.privateKey);
+  const privateKey = await crypto.subtle.importKey(
+    'pkcs8',
+    privateKeyPkcs8,
+    { name: 'ECDSA', namedCurve: 'P-256' },
+    false,
+    ['sign']
+  );
+  return { publicKeyJwk, privateKey };
+}
+
 function decodeWebAuthnPublicKeyOptions(options) {
   const decoded = { ...options, challenge: base64UrlToBytes(options.challenge) };
   if (decoded.user?.id) decoded.user = { ...decoded.user, id: base64UrlToBytes(decoded.user.id) };
