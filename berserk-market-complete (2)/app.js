@@ -773,6 +773,8 @@ async function loadAccountProfile() {
     const backup = document.getElementById('accountBackupEmailCurrent');
     const backupState = document.getElementById('accountBackupEmailState');
     if (primary) primary.textContent = String(profile.email || '');
+    const primaryState = document.getElementById('accountPrimaryEmailState');
+    if (primaryState) primaryState.textContent = profile.emailVerified ? 'Подтверждён' : 'Статус подтверждения не проверен';
     if (backup) backup.textContent = profile.backupEmail || 'Не указан';
     if (backupState) backupState.textContent = profile.backupEmailVerified ? 'Подтверждён' : (profile.backupEmail ? 'Не подтверждён' : 'Не настроен');
     const pending = document.getElementById('accountEmailPending');
