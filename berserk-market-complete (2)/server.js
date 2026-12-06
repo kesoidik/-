@@ -538,7 +538,7 @@ function getRootWebAuthnContext(req) {
     ? String(forwardedProto).split(',')[0].trim()
     : (req.socket?.encrypted || process.env.NODE_ENV === 'production' ? 'https' : 'http');
   const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
-  const expectedOrigin = String(process.env.WEBAUTHN_ORIGIN || (host ? protocol + '://' + host : '')).replace(/\\/$/, '');
+  const expectedOrigin = String(process.env.WEBAUTHN_ORIGIN || (host ? protocol + '://' + host : '')).replace(/\/+$/, '');
   const requestOrigin = String(req.headers.origin || '');
   if (!expectedOrigin || !requestOrigin || requestOrigin !== expectedOrigin) {
     throw Object.assign(new Error('WebAuthn разрешён только с основного адреса сайта. Проверьте WEBAUTHN_ORIGIN.'), { status: 403 });
@@ -625,21 +625,6 @@ async function requireAdmin(req, user) {
     'Административные действия с нового подключения доступны через 7 дней после его обнаружения.');
 }
 
-// Enforce restrictions using the session creation timestamp stored by the server.
-// Client-provided timestamps and 2FA state never shorten these waiting periods.
-function requireSessionAge(user, minimumAgeMs, message) {
-  requireAuth(user);
-  if (user.root_session_id && user.session_id === user.root_session_id && user.root_client_hash && user.client_hash === user.root_client_hash) return;
-  const createdAt = Number(user.session_created_at);
-  if (!Number.isFinite(createdAt) || createdAt <= 0) {
-    throw Object.assign(new Error('Не удалось проверить возраст сессии. Повторите вход.'), { status: 403 });
-  }
-  const remainingMs = minimumAgeMs - (Date.now() - createdAt);
-  if (remainingMs > 0) {
-    const remainingMinutes = Math.ceil(remainingMs / 60000);
-    throw Object.assign(new Error(`${message} Осталось примерно ${remainingMinutes} мин.`), { status: 403 });
-  }
-}
 function normalizeRateLimitIp(value) {
   const ip = String(value || '').trim();
   return ip.startsWith('::ffff:') ? ip.slice(7) : ip;
@@ -932,8 +917,8 @@ async function routeApi(req, res, url) {
     if (Number(account.totp_enabled) === 1 && !consumeTotpOrRecoveryCode(user.id, body.totpCode)) {
       return sendJson(res, 401, { error: 'Для регистрации ключа требуется актуальный код 2FA или резервный код.' });
     }
-    if (user.root_client_hash && user.root_client_hash !== req.bmClientHash) {
-      return sendJson(res, 403, { error: 'Это не исходное браузерное подключение корневой сессии. Регистрация ключа заблокирована.' });
+    if (!user.root_client_hash || user.root_client_hash !== req.bmClientHash) {
+      return sendJson(res, 403, { error: 'Не удалось надёжно определить исходный браузер корневой сессии. Регистрация ключа из этого подключения запрещена; корневые привилегии остаются отключёнными.' });
     }
     checkRateLimit(req, 'root-webauthn-register', 5);
     const { generateRegistrationOptions } = await getRootWebAuthnModule();
