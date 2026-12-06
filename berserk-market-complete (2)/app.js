@@ -877,7 +877,7 @@ async function exportAccountData() {
   }
 }
 
-function saveAccountProfile() {
+async function saveAccountProfile() {
   const nameInput = document.getElementById('accountProfileName');
   const bioInput = document.getElementById('accountProfileBio');
   const status = document.getElementById('accountProfileStatus');
