@@ -169,6 +169,18 @@ function serializeWebAuthnCredential(credential) {
   };
 }
 
+async function rotateCopiedRootBrowserProfile() {
+  const result = await apiRequest('/api/auth/root-webauthn/profile/rotate', {
+    method: 'POST',
+    body: '{}'
+  });
+  if (!result.demotedToOrdinaryBrowser) {
+    throw new Error('Сервер не подтвердил перевод этого браузера на обычные ограничения.');
+  }
+  showToast('Это другой профиль браузера. Для него включены собственные ограничения 2 часа и 7 дней.', 'warning');
+  window.location.reload();
+}
+
 async function obtainRootWebAuthnProof(challengeData) {
   if (rootWebAuthnPromptActive) throw new Error('Подтверждение устройства уже выполняется в другом запросе. Повторите действие.');
   if (!window.PublicKeyCredential || !navigator.credentials) {
@@ -178,7 +190,8 @@ async function obtainRootWebAuthnProof(challengeData) {
   try {
     const browserPrivateKey = await getRootBrowserPrivateKey();
     if (!browserPrivateKey) {
-      throw new Error('В этом профиле браузера нет исходного криптографического ключа. Копии bm_session и bm_client недостаточно для корневых прав. Вернитесь в исходный профиль браузера или зарегистрируйте ключ заново с подтверждением паролем и 2FA.');
+      await rotateCopiedRootBrowserProfile();
+      throw new Error('Это подключение переведено на обычные ограничения безопасности.');
     }
     const browserChallenge = String(challengeData.browserChallenge || challengeData.options?.challenge || '');
     if (!browserChallenge) throw new Error('Сервер не передал challenge для проверки профиля браузера.');
@@ -1180,7 +1193,10 @@ async function loadRootWebAuthnStatus() {
       return;
     }
     if (data.registered && !localBrowserKey) {
-      if (status) status.textContent = 'Сервер знает ключ исходного браузера, но в этом профиле нет локального закрытого ключа. Копия cookie не восстанавливает его. Для повторной регистрации потребуются пароль и, если включена, 2FA.';
+      if (status) status.textContent = 'Сервер обнаружил, что в этом профиле нет закрытого ключа исходного браузера. Переводим подключение на собственный маркер и обычные ограничения…';
+      if (controls) controls.style.display = 'none';
+      await rotateCopiedRootBrowserProfile();
+      return;
     } else {
       if (status) status.textContent = 'Необходимо зарегистрировать ключ WebAuthn устройства и отдельный неэкспортируемый ключ этого профиля браузера. До этого корневые ограничения не обходятся.';
     }
