@@ -306,6 +306,20 @@
             <button type="button" id="saveTonAddressBtn" class="btn btn-primary">Сохранить адрес</button>
             <span id="tonAddressSaved" style="margin-left:10px;color:var(--success);display:none;font-size:0.9rem;">Сохранено</span>
           </div>
+          <section class="admin-settings glass" id="adminAuditPanel" style="margin:20px 0;padding:18px 20px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+              <div><h3 style="margin:0 0 6px;">Журнал действий администратора</h3>
+                <p style="color:var(--text-muted);font-size:.88rem;margin:0;">История изменений товаров и настроек сайта.</p></div>
+              <button type="button" class="btn btn-outline" id="refreshAdminAuditBtn">Обновить журнал</button>
+            </div>
+            <div id="adminAuditStatus" role="status" style="margin-top:12px;color:var(--text-muted);font-size:.9rem;">Журнал ещё не загружен.</div>
+            <div class="admin-table-wrap" style="margin-top:12px;">
+              <table class="admin-table"><thead><tr><th>Дата</th><th>Администратор</th><th>Действие</th><th>Объект</th><th>Изменения</th></tr></thead>
+              <tbody id="adminAuditTableBody"><tr><td colspan="5">Нажмите «Обновить журнал».</td></tr></tbody></table>
+            </div>
+            <button type="button" class="btn btn-outline" id="adminAuditMoreBtn" style="display:none;margin-top:12px;">Загрузить ещё</button>
+          </section>
+
           <!-- Actions -->
           <div class="admin-actions">
             <button id="btnNewProduct" class="btn btn-primary">+ Создать объявление</button>
