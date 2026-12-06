@@ -31,6 +31,7 @@ CI tests the protected API boundary and verifies that email changes are safely u
 
 ## Password recovery
 
+- When SMTP and `APP_BASE_URL` are configured, registration sends a verification link to the address used to create the account. Registration itself still succeeds if mail is not configured; the account remains unverified until the address is confirmed.
 - The sign-in screen has a **«Забыли пароль?»** action. The server always returns the same public response, whether the account exists or not, to reduce email-address enumeration.
 - A reset message is sent only when the account's primary email has been verified and SMTP plus `APP_BASE_URL` are configured. Unverified addresses cannot be used to recover an account.
 - Reset links are random, single-use, expire after 30 minutes, and only SHA-256 token hashes are stored. A GET request displays the form but does not consume the token; the token is consumed only when the user submits a new password.
