@@ -870,8 +870,8 @@ async function routeApi(req, res, url) {
     requireAuth(user);
     checkRateLimit(req, 'profile-update', 10, 60_000);
     const body = await readBody(req, 8_000);
-    const displayName = String(body.displayName ?? '').normalize('NFC').replace(/[\\u0000-\\u001f\\u007f]/g, '').trim();
-    const bio = String(body.bio ?? '').normalize('NFC').replace(/[\\u0000-\\u001f\\u007f]/g, '').trim();
+    const displayName = String(body.displayName ?? '').normalize('NFC').replace(/[\x00-\x1f\x7f]/g, '').trim();
+    const bio = String(body.bio ?? '').normalize('NFC').replace(/[\x00-\x1f\x7f]/g, '').trim();
     if (displayName.length > 32 || (displayName && displayName.length < 2)) {
       return sendJson(res, 400, { error: 'Имя профиля должно содержать от 2 до 32 символов или быть пустым.' });
     }
