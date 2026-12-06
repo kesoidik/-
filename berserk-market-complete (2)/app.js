@@ -691,6 +691,7 @@ function setupAccount() {
       }
       if (!result.user) throw new Error('Сервер не завершил авторизацию. Повторите вход.');
       currentUser = result.user;
+      sessionInvalidationHandled = false;
       isAdmin = !!currentUser.isAdmin;
       document.getElementById('authPassword').value = '';
       if (authRegisterMode) {
@@ -723,6 +724,7 @@ function setupAccount() {
     if (codes) codes.textContent = '';
   });
   document.getElementById('sessionRenewalBtn')?.addEventListener('click', renewCurrentSession);
+  document.getElementById('rootWebAuthnRegisterBtn')?.addEventListener('click', registerRootWebAuthn);
 }
 
 function refreshAccountUI() {
@@ -744,6 +746,7 @@ function refreshAccountUI() {
   renderMyOrders();
   if (currentUser) {
     loadSecuritySessions();
+    loadRootWebAuthnStatus();
     loadAccountLoginLock();
     loadSessionRenewalStatus();
     loadTotpStatus();
@@ -1044,6 +1047,86 @@ function renderSecuritySessions(data) {
   }).join('');
 }
 
+async function loadRootWebAuthnStatus() {
+  const box = document.getElementById('rootWebAuthnBox');
+  const status = document.getElementById('rootWebAuthnStatus');
+  const controls = document.getElementById('rootWebAuthnRegisterControls');
+  const button = document.getElementById('rootWebAuthnRegisterBtn');
+  if (!box || !currentUser) return;
+  if (status) status.textContent = 'Проверяем состояние ключа устройства…';
+  try {
+    const data = await apiRequest('/api/auth/root-webauthn/status');
+    if (!data.isRootSession) {
+      if (status) status.textContent = 'Эта сессия не является первоначальной корневой сессией. Она работает с обычными ограничениями безопасности.';
+      if (controls) controls.style.display = 'none';
+      return;
+    }
+    if (!data.currentBrowserIsRoot) {
+      if (status) status.textContent = 'Это дополнительное браузерное подключение. Оно не получает права корневого браузера и действует с собственными ограничениями 2 часа и 7 дней.';
+      if (controls) controls.style.display = 'none';
+      return;
+    }
+    if (data.registered) {
+      if (status) status.textContent = 'Ключ исходного устройства зарегистрирован. Корневые привилегии требуют подтверждения Windows Hello или FIDO2 при каждой защищённой операции.';
+      if (controls) controls.style.display = 'none';
+      if (button) button.disabled = true;
+      return;
+    }
+    if (status) status.textContent = 'Ключ не зарегистрирован. Пока он не настроен, корневая сессия не обходит ограничения безопасности.';
+    if (controls) controls.style.display = 'flex';
+    if (button) button.disabled = false;
+  } catch (error) {
+    if (status) status.textContent = error.message || 'Не удалось получить состояние ключа устройства.';
+  }
+}
+
+async function registerRootWebAuthn() {
+  const button = document.getElementById('rootWebAuthnRegisterBtn');
+  const status = document.getElementById('rootWebAuthnStatus');
+  const passwordInput = document.getElementById('rootWebAuthnPassword');
+  const totpInput = document.getElementById('rootWebAuthnTotpCode');
+  if (!button || !passwordInput) return;
+  if (!window.PublicKeyCredential || !navigator.credentials) {
+    showToast('Браузер не поддерживает WebAuthn. Используйте актуальный браузер на HTTPS или localhost.', 'error');
+    return;
+  }
+  const password = passwordInput.value;
+  const totpCode = String(totpInput?.value || '').trim();
+  if (!password) {
+    showToast('Введите текущий пароль для регистрации ключа.', 'error');
+    passwordInput.focus();
+    return;
+  }
+  button.disabled = true;
+  if (status) status.textContent = 'Подготавливаем регистрацию ключа…';
+  try {
+    const start = await apiRequest('/api/auth/root-webauthn/register/options', {
+      method: 'POST',
+      body: JSON.stringify({ password, totpCode })
+    });
+    const credential = await navigator.credentials.create({
+      publicKey: decodeWebAuthnPublicKeyOptions(start.options)
+    });
+    if (!credential) throw new Error('Регистрация ключа отменена.');
+    const result = await apiRequest('/api/auth/root-webauthn/register/verify', {
+      method: 'POST',
+      body: JSON.stringify({
+        challengeId: start.challengeId,
+        credential: serializeWebAuthnCredential(credential)
+      })
+    });
+    passwordInput.value = '';
+    if (totpInput) totpInput.value = '';
+    if (!result.registered) throw new Error('Сервер не подтвердил регистрацию ключа.');
+    showToast('Ключ исходного устройства зарегистрирован.', 'success');
+    await loadRootWebAuthnStatus();
+  } catch (error) {
+    if (status) status.textContent = error.message || 'Не удалось зарегистрировать ключ.';
+    showToast(error.message || 'Не удалось зарегистрировать ключ устройства.', 'error');
+    button.disabled = false;
+  }
+}
+
 async function loadSecuritySessions() {
   const list = document.getElementById('securitySessionsList');
   const status = document.getElementById('securitySessionsStatus');
@@ -1055,8 +1138,10 @@ async function loadSecuritySessions() {
     const data = await apiRequest('/api/auth/sessions');
     renderSecuritySessions(data);
   } catch (error) {
-    if (status) status.textContent = error.message || 'Не удалось загрузить список устройств.';
-    list.innerHTML = '<p class="empty-state">Не удалось получить список сессий. Нажмите «Обновить».</p>';
+    if (currentUser) {
+      if (status) status.textContent = error.message || 'Не удалось загрузить список устройств.';
+      list.innerHTML = '<p class="empty-state">Не удалось получить список сессий. Нажмите «Обновить».</p>';
+    }
   } finally {
     if (refreshButton) refreshButton.disabled = false;
   }
