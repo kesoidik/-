@@ -1069,26 +1069,25 @@ async function routeApi(req, res, url) {
           .run(tokenHash, account.id, now + 30 * 60_000, now);
         const resetUrl = new URL('/api/auth/password-reset', baseUrl);
         resetUrl.searchParams.set('token', token);
-        try {
-          await sendTransactionalEmail({
-            to: account.email,
-            subject: 'Восстановление доступа — Berserk Market',
-            text: [
-              'Вы запросили сброс пароля Berserk Market.',
-              '',
-              'Чтобы задать новый пароль, откройте ссылку:',
-              resetUrl.toString(),
-              '',
-              'Ссылка действует 30 минут и используется один раз.',
-              'После сброса все активные сессии будут завершены. Если включена 2FA, она останется включённой.',
-              'Если вы не запрашивали сброс, проигнорируйте это письмо.'
-            ].join('\n')
-          });
+        void sendTransactionalEmail({
+          to: account.email,
+          subject: 'Восстановление доступа — Berserk Market',
+          text: [
+            'Вы запросили сброс пароля Berserk Market.',
+            '',
+            'Чтобы задать новый пароль, откройте ссылку:',
+            resetUrl.toString(),
+            '',
+            'Ссылка действует 30 минут и используется один раз.',
+            'После сброса все активные сессии будут завершены. Если включена 2FA, она останется включённой.',
+            'Если вы не запрашивали сброс, проигнорируйте это письмо.'
+          ].join('\n')
+        }).then(() => {
           logSecurityEvent(req, account.id, 'password_reset_requested');
-        } catch (error) {
+        }).catch(error => {
           db.prepare('DELETE FROM password_reset_tokens WHERE token_hash=?').run(tokenHash);
           console.error('password reset email delivery failed:', error.code || error.message);
-        }
+        });
       }
     }
     // Always return the same response to avoid disclosing whether an account exists.
