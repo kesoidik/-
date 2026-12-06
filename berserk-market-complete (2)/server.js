@@ -125,6 +125,8 @@ const userColumnNames = new Set(db.prepare('PRAGMA table_info(users)').all().map
 const userColumnDefinitions = [
   ['backup_email', 'TEXT'],
   ['backup_email_verified_at', 'INTEGER'],
+  ['display_name', 'TEXT'],
+  ['bio', 'TEXT'],
   ['email_verified_at', 'INTEGER'],
   ['password_changed_at', 'INTEGER'],
   ['email_changed_at', 'INTEGER'],
@@ -851,6 +853,36 @@ async function routeApi(req, res, url) {
   if (pathname === '/api/health' && method === 'GET') return sendJson(res, 200, { ok: true, database: 'sqlite' });
 
   if (pathname === '/api/auth/me' && method === 'GET') return sendJson(res, 200, { user: publicUser(user) });
+
+  // BERSERK_ACCOUNT_PROFILE_V1: profile fields are separate from immutable account identity.
+  if (pathname === '/api/auth/profile' && method === 'GET') {
+    requireAuth(user);
+    const profile = db.prepare('SELECT email,backup_email,backup_email_verified_at,display_name,bio FROM users WHERE id=?').get(user.id);
+    return sendJson(res, 200, {
+      email: profile.email,
+      backupEmail: profile.backup_email || '',
+      backupEmailVerified: Boolean(profile.backup_email_verified_at),
+      displayName: profile.display_name || '',
+      bio: profile.bio || ''
+    });
+  }
+  if (pathname === '/api/auth/profile' && method === 'PUT') {
+    requireAuth(user);
+    checkRateLimit(req, 'profile-update', 10, 60_000);
+    const body = await readBody(req, 8_000);
+    const displayName = String(body.displayName ?? '').normalize('NFC').replace(/[\\u0000-\\u001f\\u007f]/g, '').trim();
+    const bio = String(body.bio ?? '').normalize('NFC').replace(/[\\u0000-\\u001f\\u007f]/g, '').trim();
+    if (displayName.length > 32 || (displayName && displayName.length < 2)) {
+      return sendJson(res, 400, { error: 'Имя профиля должно содержать от 2 до 32 символов или быть пустым.' });
+    }
+    if (bio.length > 240) return sendJson(res, 400, { error: 'Описание профиля не должно превышать 240 символов.' });
+    const now = Date.now();
+    const result = db.prepare('UPDATE users SET display_name=?,bio=? WHERE id=?')
+      .run(displayName || null, bio || null, user.id);
+    if (!result.changes) return sendJson(res, 404, { error: 'Аккаунт не найден.' });
+    logSecurityEvent(req, user.id, 'profile_updated', { displayNameChanged: true, bioLength: bio.length });
+    return sendJson(res, 200, { ok: true, displayName, bio, updatedAt: now });
+  }
 
   if (pathname === '/api/auth/passkeys/status' && method === 'GET') {
     requireAuth(user);
