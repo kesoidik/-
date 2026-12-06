@@ -920,6 +920,30 @@ async function routeApi(req, res, url) {
     });
   }
 
+  if (pathname === '/api/auth/root-webauthn/profile/rotate' && method === 'POST') {
+    requireAuth(user);
+    if (!user.root_session_id || user.session_id !== user.root_session_id ||
+        !user.root_client_hash || user.root_client_hash !== req.bmClientHash) {
+      return sendJson(res, 403, { error: 'Перевыпустить маркер можно только для текущего исходного подключения корневой сессии.' });
+    }
+    const credential = db.prepare('SELECT id FROM root_webauthn_credentials WHERE user_id=? AND root_session_id=?')
+      .get(user.id, user.root_session_id);
+    const browserKey = db.prepare('SELECT id FROM root_browser_keys WHERE user_id=? AND root_session_id=? AND client_hash=?')
+      .get(user.id, user.root_session_id, req.bmClientHash);
+    if (!credential || !browserKey) {
+      return sendJson(res, 409, { error: 'Корневые ключи ещё не зарегистрированы. Перевыпуск маркера недоступен.' });
+    }
+    const newToken = crypto.randomBytes(32).toString('base64url');
+    const newHash = hashToken(newToken);
+    const details = sessionDetails(req);
+    const now = Date.now();
+    db.prepare('INSERT INTO session_clients(id,session_id,user_id,client_hash,device_name,user_agent,ip_address,created_at,last_seen_at) VALUES(?,?,?,?,?,?,?,?,?)')
+      .run(details.id, user.session_id, user.id, newHash, details.deviceName, details.userAgent, details.ipAddress, now, now);
+    return sendJson(res, 200, { ok: true, demotedToOrdinaryBrowser: true }, {
+      'Set-Cookie': browserClientCookie(newToken)
+    });
+  }
+
   if (pathname === '/api/auth/root-webauthn/register/options' && method === 'POST') {
     requireAuth(user);
     if (!user.root_session_id || user.session_id !== user.root_session_id) {
@@ -930,8 +954,11 @@ async function routeApi(req, res, url) {
     if (!account || !verifyPassword(String(body.password || ''), account.password_hash)) {
       return sendJson(res, 401, { error: 'Неверный текущий пароль.' });
     }
-    if (Number(account.totp_enabled) === 1 && !consumeTotpOrRecoveryCode(user.id, body.totpCode)) {
-      return sendJson(res, 401, { error: 'Для регистрации ключа требуется актуальный код 2FA или резервный код.' });
+    if (Number(account.totp_enabled) !== 1) {
+      return sendJson(res, 403, { error: 'Сначала включите двухфакторную аутентификацию (TOTP). Регистрация корневого ключа доступна только с включённой 2FA.' });
+    }
+    if (!consumeTotpOrRecoveryCode(user.id, body.totpCode)) {
+      return sendJson(res, 401, { error: 'Введите актуальный код 2FA или один резервный код для регистрации корневого ключа.' });
     }
     if (!user.root_client_hash || user.root_client_hash !== req.bmClientHash) {
       return sendJson(res, 403, { error: 'Не удалось надёжно определить исходный браузер корневой сессии. Регистрация ключа из этого подключения запрещена; корневые привилегии остаются отключёнными.' });
