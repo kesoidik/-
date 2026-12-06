@@ -1061,6 +1061,11 @@ async function loadRootWebAuthnStatus() {
       if (controls) controls.style.display = 'none';
       return;
     }
+    if (!data.rootClientKnown) {
+      if (status) status.textContent = 'Не удалось надёжно определить исходный браузер этой старой корневой сессии. Корневые привилегии отключены; это подключение работает с обычными ограничениями. Повторно привязать корневые права по скопированным cookie нельзя.';
+      if (controls) controls.style.display = 'none';
+      return;
+    }
     if (!data.currentBrowserIsRoot) {
       if (status) status.textContent = 'Это дополнительное браузерное подключение. Оно не получает права корневого браузера и действует с собственными ограничениями 2 часа и 7 дней.';
       if (controls) controls.style.display = 'none';
