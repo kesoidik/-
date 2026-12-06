@@ -763,7 +763,7 @@ async function routeApi(req, res, url) {
     if (req.headers.origin !== expectedOrigin) return sendJson(res, 403, { error: 'Запрос с другого источника запрещён' });
   }
 
-  // A copied root-session cookie is not enough: every mutating request from the owner's
+  // A copied root-session cookie is not enough: every mutating request from any account's
   // root session must carry a fresh, path-bound WebAuthn assertion from its registered authenticator.
   const rootSession = Boolean(user && user.root_session_id && user.session_id === user.root_session_id);
   const mutatingMethod = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method);
