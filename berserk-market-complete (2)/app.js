@@ -517,6 +517,7 @@ function renderOrdersTable() {
         ${o.status === 'paid' ? `<button class="btn btn-primary" style="padding:4px 8px;font-size:0.8rem;" onclick="markUsdtSent('${o.id}')">Токен отправлен</button>` : ''}
         ${o.status === 'awaiting_payment' ? `<button class="btn btn-outline" style="padding:4px 8px;font-size:0.8rem;" onclick="verifyOrderTon('${o.id}')">Проверить TON</button>` : ''}
         ${o.txHash ? `<span style="font-size:0.7rem;color:var(--text-muted);">tx</span>` : ''}
+        <button class="btn btn-outline" style="padding:4px 8px;font-size:0.8rem;" onclick="showOrderHistory('${o.id}')">История</button>
       </td>
     </tr>
   `).join('');
@@ -1499,6 +1500,31 @@ async function revokeOtherSecuritySessions() {
   }
 }
 
+window.showOrderHistory = async function(id) {
+  try {
+    const result = await apiRequest(`/api/orders/${encodeURIComponent(id)}/history`);
+    const labels = {
+      created: 'Заказ создан',
+      paid: 'Оплата подтверждена',
+      cancelled: 'Заказ отменён',
+      usdt_sent: 'Токен отправлен',
+      completed: 'Заявка выполнена'
+    };
+    const lines = (result.events || []).map(event => {
+      const when = new Date(Number(event.createdAt)).toLocaleString();
+      const action = labels[event.eventType] || event.eventType;
+      const transition = event.fromStatus || event.toStatus
+        ? ` (${event.fromStatus || '—'} → ${event.toStatus || '—'})`
+        : '';
+      const tx = event.details?.txHash ? `\nTX: ${event.details.txHash}` : '';
+      return `${when} — ${action}${transition}${tx}`;
+    });
+    window.alert(lines.length ? `История заказа ${id}\n\n${lines.join('\n\n')}` : 'История пока пуста.');
+  } catch (error) {
+    showToast(error.message || 'Не удалось загрузить историю заказа', 'error');
+  }
+};
+
 function renderMyOrders() {
   const container = document.getElementById('myOrdersList');
   if (!container) return;
@@ -1506,7 +1532,7 @@ function renderMyOrders() {
   const statusRu = { new: 'Заявка принята', awaiting_payment: 'Ожидает оплату TON', paid: 'TON получен · ожидает выдачи', usdt_sent: 'Токен отправлен', completed: 'Выполнено', cancelled: 'Отменён' };
   const ownOrders = currentUser.isAdmin ? orders : orders.filter(order => order.buyerEmail === currentUser.email);
   if (!ownOrders.length) { container.innerHTML = '<p class="empty-state">У вас пока нет заказов.</p>'; return; }
-  container.innerHTML = `<div class="admin-table-wrap glass"><table class="admin-table"><thead><tr><th>Заказ</th><th>Товар</th><th>Сеть</th><th>Сумма TON</th><th>Статус</th></tr></thead><tbody>${ownOrders.map(order => `<tr><td><code>${escapeHtml(order.id)}</code></td><td>${escapeHtml(order.productTitle || (order.type === 'usdt' ? 'USDT' : 'Крипто-заказ'))}${order.details ? `<br><small>${escapeHtml(order.details)}</small>` : ''}</td><td>${escapeHtml(order.network || '—')}</td><td>${order.tonAmount ? `${formatTon(order.tonAmount)} TON` : (order.rubAmount ? `${formatPrice(order.rubAmount)} ₽` : '—')}</td><td>${statusRu[order.status] || escapeHtml(order.status)}</td></tr>`).join('')}</tbody></table></div>`;
+  container.innerHTML = `<div class="admin-table-wrap glass"><table class="admin-table"><thead><tr><th>Заказ</th><th>Товар</th><th>Сеть</th><th>Сумма TON</th><th>Статус</th><th>История</th></tr></thead><tbody>${ownOrders.map(order => `<tr><td><code>${escapeHtml(order.id)}</code></td><td>${escapeHtml(order.productTitle || (order.type === 'usdt' ? 'USDT' : 'Крипто-заказ'))}${order.details ? `<br><small>${escapeHtml(order.details)}</small>` : ''}</td><td>${escapeHtml(order.network || '—')}</td><td>${order.tonAmount ? `${formatTon(order.tonAmount)} TON` : (order.rubAmount ? `${formatPrice(order.rubAmount)} ₽` : '—')}</td><td>${statusRu[order.status] || escapeHtml(order.status)}</td><td><button class="btn btn-outline" style="padding:4px 8px;font-size:0.8rem;" onclick="showOrderHistory('${order.id}')">Открыть</button></td></tr>`).join('')}</tbody></table></div>`;
 }
 
 // ===================== ADMIN =====================
