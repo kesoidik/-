@@ -171,6 +171,16 @@ db.exec(`
   );
   CREATE UNIQUE INDEX IF NOT EXISTS idx_root_webauthn_user_session
     ON root_webauthn_credentials(user_id, root_session_id);
+  CREATE TABLE IF NOT EXISTS root_browser_keys (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    root_session_id TEXT NOT NULL,
+    client_hash TEXT NOT NULL,
+    public_key_jwk TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    last_used_at INTEGER,
+    UNIQUE(user_id, root_session_id)
+  );
   CREATE TABLE IF NOT EXISTS root_webauthn_challenges (
     challenge_id TEXT PRIMARY KEY,
     challenge TEXT NOT NULL,
@@ -569,7 +579,9 @@ async function requireSessionAge(req, user, minimumAgeMs, message) {
   if (isRootSession && rootClientMatches) {
     const credential = db.prepare('SELECT credential_id, transports_json, device_type, backed_up FROM root_webauthn_credentials WHERE user_id=? AND root_session_id=?')
       .get(user.id, user.root_session_id);
-    if (!credential || credential.device_type !== 'singleDevice' || Number(credential.backed_up) !== 0) {
+    const browserKey = db.prepare('SELECT public_key_jwk FROM root_browser_keys WHERE user_id=? AND root_session_id=? AND client_hash=?')
+      .get(user.id, user.root_session_id, user.client_hash);
+    if (!credential || !browserKey || credential.device_type !== 'singleDevice' || Number(credential.backed_up) !== 0) {
       throw Object.assign(new Error('Для корневой сессии требуется зарегистрировать несинхронизируемый ключ устройства в разделе «Безопасность аккаунта». Без подтверждения ключом корневые ограничения не обходятся.'), { status: 403, rootWebAuthnSetupRequired: true });
     }
 
@@ -597,7 +609,7 @@ async function requireSessionAge(req, user, minimumAgeMs, message) {
     throw Object.assign(new Error('Подтвердите корневую сессию с помощью ключа устройства.'), {
       status: 428,
       rootWebAuthnRequired: true,
-      rootWebAuthn: { challengeId, options }
+      rootWebAuthn: { challengeId, options, browserChallenge: options.challenge }
     });
   }
 
@@ -891,11 +903,18 @@ async function routeApi(req, res, url) {
     const credential = user.root_session_id && user.session_id === user.root_session_id
       ? db.prepare('SELECT device_type, backed_up, created_at, last_used_at FROM root_webauthn_credentials WHERE user_id=? AND root_session_id=?').get(user.id, user.root_session_id)
       : null;
+    const browserKey = user.root_session_id && user.session_id === user.root_session_id
+      ? db.prepare('SELECT created_at, last_used_at FROM root_browser_keys WHERE user_id=? AND root_session_id=? AND client_hash=?').get(user.id, user.root_session_id, req.bmClientHash || '')
+      : null;
+    const credentialRegistered = Boolean(credential && credential.device_type === 'singleDevice' && Number(credential.backed_up) === 0);
+    const browserKeyRegistered = Boolean(browserKey);
     return sendJson(res, 200, {
       isRootSession: Boolean(user.root_session_id && user.session_id === user.root_session_id),
       rootClientKnown: Boolean(user.root_client_hash),
       currentBrowserIsRoot: Boolean(user.root_client_hash && user.client_hash === user.root_client_hash),
-      registered: Boolean(credential && credential.device_type === 'singleDevice' && Number(credential.backed_up) === 0),
+      credentialRegistered,
+      browserKeyRegistered,
+      registered: credentialRegistered && browserKeyRegistered,
       createdAt: credential?.created_at || null,
       lastUsedAt: credential?.last_used_at || null
     });
@@ -972,17 +991,38 @@ async function routeApi(req, res, url) {
         return sendJson(res, 400, { error: 'Этот ключ можно синхронизировать между устройствами. Нужен несинхронизируемый ключ устройства или FIDO2-ключ.' });
       }
       const credential = info.credential;
-      db.prepare('DELETE FROM root_webauthn_credentials WHERE user_id=? AND root_session_id=?')
-        .run(user.id, user.root_session_id);
-      db.prepare(`INSERT INTO root_webauthn_credentials
-        (user_id,root_session_id,credential_id,public_key_b64,counter,transports_json,device_type,backed_up,created_at)
-        VALUES(?,?,?,?,?,?,?,?,?)`)
-        .run(user.id, user.root_session_id, credential.id, Buffer.from(credential.publicKey).toString('base64url'),
-          Number(credential.counter || 0), JSON.stringify(credential.transports || []),
-          info.credentialDeviceType, info.credentialBackedUp ? 1 : 0, Date.now());
-      db.prepare('UPDATE users SET root_client_hash=? WHERE id=? AND root_session_id=?')
-        .run(req.bmClientHash, user.id, user.root_session_id);
-      return sendJson(res, 200, { ok: true, registered: true, deviceType: info.credentialDeviceType, backedUp: info.credentialBackedUp });
+      const browserPublicKeyJwk = body.browserPublicKeyJwk;
+      if (!browserPublicKeyJwk || browserPublicKeyJwk.kty !== 'EC' || browserPublicKeyJwk.crv !== 'P-256' ||
+          !/^[A-Za-z0-9_-]{43}$/.test(String(browserPublicKeyJwk.x || '')) ||
+          !/^[A-Za-z0-9_-]{43}$/.test(String(browserPublicKeyJwk.y || ''))) {
+        return sendJson(res, 400, { error: 'Не передан корректный публичный ключ этого браузерного профиля.' });
+      }
+      try { crypto.createPublicKey({ key: browserPublicKeyJwk, format: 'jwk' }); }
+      catch { return sendJson(res, 400, { error: 'Публичный ключ браузерного профиля не прошёл проверку формата.' }); }
+
+      const now = Date.now();
+      db.exec('BEGIN');
+      try {
+        db.prepare('DELETE FROM root_webauthn_credentials WHERE user_id=? AND root_session_id=?')
+          .run(user.id, user.root_session_id);
+        db.prepare(`INSERT INTO root_webauthn_credentials
+          (user_id,root_session_id,credential_id,public_key_b64,counter,transports_json,device_type,backed_up,created_at)
+          VALUES(?,?,?,?,?,?,?,?,?)`)
+          .run(user.id, user.root_session_id, credential.id, Buffer.from(credential.publicKey).toString('base64url'),
+            Number(credential.counter || 0), JSON.stringify(credential.transports || []),
+            info.credentialDeviceType, info.credentialBackedUp ? 1 : 0, now);
+        db.prepare('DELETE FROM root_browser_keys WHERE user_id=? AND root_session_id=?')
+          .run(user.id, user.root_session_id);
+        db.prepare('INSERT INTO root_browser_keys(user_id,root_session_id,client_hash,public_key_jwk,created_at) VALUES(?,?,?,?,?)')
+          .run(user.id, user.root_session_id, req.bmClientHash, JSON.stringify(browserPublicKeyJwk), now);
+        db.prepare('UPDATE users SET root_client_hash=? WHERE id=? AND root_session_id=?')
+          .run(req.bmClientHash, user.id, user.root_session_id);
+        db.exec('COMMIT');
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
+      return sendJson(res, 200, { ok: true, registered: true, browserKeyRegistered: true, deviceType: info.credentialDeviceType, backedUp: info.credentialBackedUp });
     } catch (error) {
       return sendJson(res, 400, { error: 'Не удалось проверить ключ устройства: ' + String(error.message || 'ошибка WebAuthn').slice(0, 180) });
     }
@@ -1003,7 +1043,9 @@ async function routeApi(req, res, url) {
     db.prepare('DELETE FROM root_webauthn_challenges WHERE challenge_id=?').run(challengeId);
     const credential = db.prepare(`SELECT credential_id, public_key_b64, counter, transports_json, device_type, backed_up
       FROM root_webauthn_credentials WHERE user_id=? AND root_session_id=?`).get(user.id, user.root_session_id);
-    if (!credential || credential.device_type !== 'singleDevice' || Number(credential.backed_up) !== 0) {
+    const browserKey = db.prepare('SELECT public_key_jwk FROM root_browser_keys WHERE user_id=? AND root_session_id=? AND client_hash=?')
+      .get(user.id, user.root_session_id, req.bmClientHash);
+    if (!credential || !browserKey || credential.device_type !== 'singleDevice' || Number(credential.backed_up) !== 0) {
       return sendJson(res, 403, { error: 'Ключ корневой сессии не зарегистрирован или не подходит.' });
     }
     try {
@@ -1026,8 +1068,23 @@ async function routeApi(req, res, url) {
         requireUserVerification: true
       });
       if (!verification.verified) return sendJson(res, 401, { error: 'Подтверждение ключом устройства не прошло проверку.' });
+      const browserSignature = String(body.browserSignature || '');
+      if (!/^[A-Za-z0-9_-]{86}$/.test(browserSignature)) {
+        return sendJson(res, 401, { error: 'Подпись исходного браузерного профиля отсутствует или некорректна.' });
+      }
+      const browserPublicKey = crypto.createPublicKey({ key: JSON.parse(browserKey.public_key_jwk), format: 'jwk' });
+      const browserSignatureValid = crypto.verify(
+        'sha256',
+        Buffer.from(challenge.challenge, 'base64url'),
+        { key: browserPublicKey, dsaEncoding: 'ieee-p1363' },
+        Buffer.from(browserSignature, 'base64url')
+      );
+      if (!browserSignatureValid) return sendJson(res, 401, { error: 'Этот браузерный профиль не зарегистрирован как исходный.' });
+      const usedAt = Date.now();
       db.prepare('UPDATE root_webauthn_credentials SET counter=?, last_used_at=? WHERE user_id=? AND root_session_id=?')
-        .run(Number(verification.authenticationInfo.newCounter || 0), Date.now(), user.id, user.root_session_id);
+        .run(Number(verification.authenticationInfo.newCounter || 0), usedAt, user.id, user.root_session_id);
+      db.prepare('UPDATE root_browser_keys SET last_used_at=? WHERE user_id=? AND root_session_id=? AND client_hash=?')
+        .run(usedAt, user.id, user.root_session_id, req.bmClientHash);
       const proofToken = crypto.randomBytes(32).toString('base64url');
       db.prepare('DELETE FROM root_webauthn_proofs WHERE expires_at<=? OR used_at IS NOT NULL').run(Date.now());
       db.prepare('INSERT INTO root_webauthn_proofs(token_hash,user_id,session_id,client_hash,scope,expires_at,used_at) VALUES(?,?,?,?,?,?,NULL)')
