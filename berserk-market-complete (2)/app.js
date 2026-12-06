@@ -1633,14 +1633,12 @@ async function loadAdminUsers() {
     const users = Array.isArray(result.users) ? result.users : [];
     body.innerHTML = users.map(account => {
       const protectedOwner = Boolean(account.protectedOwner);
-      const roleAction = account.role === 'admin' ? 'customer' : 'admin';
-      const roleLabel = account.role === 'admin' ? 'Администратор' : 'Покупатель';
+      const roleLabel = protectedOwner ? 'Владелец' : 'Покупатель';
       return '<tr><td>#' + Number(account.id) + '<br>' + escapeHtml(account.email) + '</td>' +
         '<td>' + roleLabel + '</td><td>' + (account.twoFactorEnabled ? 'Включена' : 'Нет') + '</td>' +
         '<td>' + (account.emailVerified ? 'Подтверждён' : 'Не подтверждён') + '</td>' +
         '<td>' + (account.loginLocked ? 'Запрещены' : 'Разрешены') + '</td><td>' +
         (protectedOwner ? '<span style="color:var(--text-muted)">Защищённый владелец</span>' :
-          '<button class="btn btn-outline" type="button" data-admin-user-action="role" data-user-id="' + Number(account.id) + '" data-value="' + roleAction + '">' + (roleAction === 'admin' ? 'Назначить админом' : 'Снять админа') + '</button> ' +
           '<button class="btn btn-outline" type="button" data-admin-user-action="lock" data-user-id="' + Number(account.id) + '" data-value="' + (!account.loginLocked) + '">' + (account.loginLocked ? 'Разрешить входы' : 'Запретить входы') + '</button>') +
         '</td></tr>';
     }).join('') || '<tr><td colspan="6">Аккаунтов нет.</td></tr>';
@@ -1657,10 +1655,9 @@ async function handleAdminUserAction(event) {
   const id = Number(button.dataset.userId);
   const action = button.dataset.adminUserAction;
   const value = button.dataset.value;
-  const payload = action === 'role' ? { role: value } : { loginLocked: value === 'true' };
-  const confirmation = action === 'role'
-    ? (value === 'admin' ? 'Назначить этому аккаунту права администратора?' : 'Снять права администратора?')
-    : (payload.loginLocked ? 'Запретить этому аккаунту новые входы?' : 'Разрешить этому аккаунту новые входы?');
+  if (action !== 'lock') return;
+  const payload = { loginLocked: value === 'true' };
+  const confirmation = payload.loginLocked ? 'Запретить этому аккаунту новые входы?' : 'Разрешить этому аккаунту новые входы?';
   if (!window.confirm(confirmation)) return;
   button.disabled = true;
   try {
