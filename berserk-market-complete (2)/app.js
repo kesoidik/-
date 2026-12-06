@@ -678,7 +678,7 @@ function setupAccount() {
       if (currentUser.isAdmin) { await loadProducts(); await migrateLegacyProducts(); }
       await loadOrders();
       refreshAccountUI();
-      showToast(wasRegister ? 'Аккаунт создан' : 'Вы вошли в аккаунт', 'success');
+      showToast(wasRegister ? (result.emailVerificationSent ? 'Аккаунт создан. Проверьте почту для подтверждения email.' : 'Аккаунт создан') : 'Вы вошли в аккаунт', 'success');
       if (currentUser.isAdmin) navigateTo('admin');
     } catch (error) {
       showToast(error.message, 'error');
