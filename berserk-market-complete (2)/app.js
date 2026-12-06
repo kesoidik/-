@@ -93,7 +93,7 @@ function bytesToBase64Url(value) {
   const bytes = new Uint8Array(value);
   let binary = '';
   for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
-  return btoa(binary).replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/g, '');
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
 }
 function preparePublicKeyOptions(options) {
   const prepared = { ...options, challenge: base64UrlToBytes(options.challenge) };
