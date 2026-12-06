@@ -849,7 +849,7 @@ async function requestAccountEmailChange(purpose) {
   }
 }
 
-async async function exportAccountData() {
+async function exportAccountData() {
   const button = document.getElementById('accountDataExportBtn');
   const status = document.getElementById('accountDataExportStatus');
   if (button) button.disabled = true;
