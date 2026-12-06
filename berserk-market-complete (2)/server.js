@@ -93,6 +93,22 @@ db.exec(`
     BEFORE UPDATE ON order_events BEGIN SELECT RAISE(ABORT, 'order events are immutable'); END;
   CREATE TRIGGER IF NOT EXISTS order_events_no_delete
     BEFORE DELETE ON order_events BEGIN SELECT RAISE(ABORT, 'order events are immutable'); END;
+  CREATE TABLE IF NOT EXISTS admin_audit_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    actor_user_id INTEGER NOT NULL,
+    action TEXT NOT NULL,
+    target_type TEXT NOT NULL,
+    target_id TEXT NOT NULL DEFAULT '',
+    before_data TEXT NOT NULL DEFAULT '{}',
+    after_data TEXT NOT NULL DEFAULT '{}',
+    created_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_admin_audit_created ON admin_audit_events(created_at DESC, id DESC);
+  CREATE INDEX IF NOT EXISTS idx_admin_audit_actor ON admin_audit_events(actor_user_id, created_at DESC);
+  CREATE TRIGGER IF NOT EXISTS admin_audit_no_update
+    BEFORE UPDATE ON admin_audit_events BEGIN SELECT RAISE(ABORT, 'admin audit events are immutable'); END;
+  CREATE TRIGGER IF NOT EXISTS admin_audit_no_delete
+    BEFORE DELETE ON admin_audit_events BEGIN SELECT RAISE(ABORT, 'admin audit events are immutable'); END;
   INSERT INTO order_events(order_id,actor_user_id,actor_type,event_type,from_status,to_status,details,created_at)
     SELECT o.id,o.user_id,CASE WHEN o.user_id IS NULL THEN 'guest' ELSE 'user' END,
       'created',NULL,json_extract(o.data,'$.status'),
@@ -551,7 +567,12 @@ function guestCookie(token, maxAge = 365 * 86400) {
 }
 function hashToken(token) {
   return crypto.createHash('sha256').update(String(token)).digest('hex');
-}function logSecurityEvent(req, userId, eventType, details = {}) {
+}function recordAdminAudit(actorUserId, action, targetType, targetId = '', beforeData = {}, afterData = {}) {
+  db.prepare('INSERT INTO admin_audit_events(actor_user_id,action,target_type,target_id,before_data,after_data,created_at) VALUES(?,?,?,?,?,?,?)')
+    .run(Number(actorUserId), String(action).slice(0, 64), String(targetType).slice(0, 64), String(targetId).slice(0, 128),
+      JSON.stringify(beforeData).slice(0, 8000), JSON.stringify(afterData).slice(0, 8000), Date.now());
+}
+function logSecurityEvent(req, userId, eventType, details = {}) {
   try {
     const ip = String(req.socket?.remoteAddress || '').slice(0, 128);
     const ipHash = ip ? hashToken(ip) : '';
@@ -1937,13 +1958,31 @@ async function routeApi(req, res, url) {
     return sendJson(res, 200, { ok: true }, { 'Set-Cookie': sessionCookie('', 0) });
   }
 
+  if (pathname === '/api/admin/audit' && method === 'GET') {
+    requireAdmin(user);
+    checkRateLimit(req, 'admin-audit-read', 30, 60_000);
+    const requestedLimit = Number(url.searchParams.get('limit') || 100);
+    const limit = Number.isSafeInteger(requestedLimit) ? Math.min(200, Math.max(1, requestedLimit)) : 100;
+    const beforeId = Number(url.searchParams.get('before') || 0);
+    const rows = beforeId > 0
+      ? db.prepare('SELECT id,actor_user_id,action,target_type,target_id,before_data,after_data,created_at FROM admin_audit_events WHERE id<? ORDER BY id DESC LIMIT ?').all(beforeId, limit)
+      : db.prepare('SELECT id,actor_user_id,action,target_type,target_id,before_data,after_data,created_at FROM admin_audit_events ORDER BY id DESC LIMIT ?').all(limit);
+    const events = rows.map(row => ({ ...row, before: JSON.parse(row.before_data), after: JSON.parse(row.after_data), before_data: undefined, after_data: undefined }));
+    return sendJson(res, 200, { events, nextBefore: rows.length === limit ? rows[rows.length - 1].id : null });
+  }
+
   if (pathname === '/api/products' && method === 'GET') return sendJson(res, 200, { products: listProducts(user?.role === 'admin') });
   if (pathname === '/api/products' && method === 'POST') {
     requireAdmin(user);
     const body = await readBody(req);
     const maxId = db.prepare('SELECT COALESCE(MAX(id),0) AS id FROM products').get().id;
     const product = cleanProduct(body.product, maxId + 1);
-    saveProduct(product);
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      saveProduct(product);
+      recordAdminAudit(user.id, 'product_created', 'product', product.id, {}, product);
+      db.exec('COMMIT');
+    } catch (error) { db.exec('ROLLBACK'); throw error; }
     return sendJson(res, 201, { product });
   }
   if (pathname === '/api/products/import' && method === 'PUT') {
@@ -1952,14 +1991,17 @@ async function routeApi(req, res, url) {
     if (!Array.isArray(body.products) || body.products.length > 500) return sendJson(res, 400, { error: 'Неверный список товаров' });
     const tx = db.prepare('INSERT INTO products(id,data,updated_at) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at');
     const now = Date.now();
-    db.exec('BEGIN');
+    const changedIds = [];
+    db.exec('BEGIN IMMEDIATE');
     try {
       for (const raw of body.products) {
         const id = Number(raw.id);
         if (!Number.isSafeInteger(id) || id < 1) continue;
         const p = cleanProduct(raw, id);
         tx.run(id, JSON.stringify(p), now);
+        changedIds.push(id);
       }
+      recordAdminAudit(user.id, 'products_imported', 'product_batch', '', {}, { count: changedIds.length, productIds: changedIds.slice(0, 500) });
       db.exec('COMMIT');
     } catch (e) { db.exec('ROLLBACK'); throw e; }
     return sendJson(res, 200, { products: listProducts(true) });
@@ -1968,16 +2010,29 @@ async function routeApi(req, res, url) {
   if (productMatch && method === 'PUT') {
     requireAdmin(user);
     const id = Number(productMatch[1]);
-    if (!getProduct(id)) return sendJson(res, 404, { error: 'Объявление не найдено' });
+    const previousProduct = getProduct(id);
+    if (!previousProduct) return sendJson(res, 404, { error: 'Объявление не найдено' });
     const body = await readBody(req);
     const product = cleanProduct(body.product, id);
-    saveProduct(product);
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      saveProduct(product);
+      recordAdminAudit(user.id, 'product_updated', 'product', id, previousProduct, product);
+      db.exec('COMMIT');
+    } catch (error) { db.exec('ROLLBACK'); throw error; }
     return sendJson(res, 200, { product });
   }
   if (productMatch && method === 'DELETE') {
     requireAdmin(user);
     const id = Number(productMatch[1]);
-    db.prepare('DELETE FROM products WHERE id=?').run(id);
+    const previousProduct = getProduct(id);
+    if (!previousProduct) return sendJson(res, 404, { error: 'Объявление не найдено' });
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.prepare('DELETE FROM products WHERE id=?').run(id);
+      recordAdminAudit(user.id, 'product_deleted', 'product', id, previousProduct, {});
+      db.exec('COMMIT');
+    } catch (error) { db.exec('ROLLBACK'); throw error; }
     return sendJson(res, 200, { ok: true });
   }
 
@@ -1988,14 +2043,21 @@ async function routeApi(req, res, url) {
     const tonAddress = String(body.tonAddress || getTonAddress()).trim();
     if (!validateWallet(tonAddress, 'TON')) return sendJson(res, 400, { error: 'Некорректный TON-адрес' });
     const saveSetting = db.prepare('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value');
-    saveSetting.run('tonAddress', tonAddress);
-    let contactLinks = getContactLinks();
+    const previousSettings = { tonAddress: getTonAddress(), contactLinks: getContactLinks() };
+    let contactLinks = previousSettings.contactLinks;
     if (Object.hasOwn(body, 'contactLinks')) {
       try { contactLinks = cleanContactLinks(body.contactLinks); }
       catch (error) { return sendJson(res, error.status || 400, { error: error.message }); }
-      saveSetting.run('contactLinks', JSON.stringify(contactLinks));
     }
-    return sendJson(res, 200, { tonAddress, contactLinks });
+    const updatedSettings = { tonAddress, contactLinks };
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      saveSetting.run('tonAddress', tonAddress);
+      if (Object.hasOwn(body, 'contactLinks')) saveSetting.run('contactLinks', JSON.stringify(contactLinks));
+      recordAdminAudit(user.id, 'settings_updated', 'site_settings', 'global', previousSettings, updatedSettings);
+      db.exec('COMMIT');
+    } catch (error) { db.exec('ROLLBACK'); throw error; }
+    return sendJson(res, 200, updatedSettings);
   }
 
   if (pathname === '/api/orders' && method === 'GET') {
