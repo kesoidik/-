@@ -767,7 +767,7 @@ async function routeApi(req, res, url) {
   // root session must carry a fresh, path-bound WebAuthn assertion from its registered authenticator.
   const rootSession = Boolean(user && user.root_session_id && user.session_id === user.root_session_id);
   const mutatingMethod = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method);
-  const passkeyBootstrapPaths = new Set(['/api/auth/logout', '/api/auth/passkeys/register-options', '/api/auth/passkeys/register-verify']);
+  const passkeyBootstrapPaths = new Set(['/api/auth/logout', '/api/auth/passkeys/register-options', '/api/auth/passkeys/register-verify', '/api/auth/passkeys/recover']);
   if (rootSession && mutatingMethod && !passkeyBootstrapPaths.has(pathname)) {
     const passkeyCount = Number(db.prepare('SELECT COUNT(*) AS count FROM passkeys WHERE user_id=?').get(user.id).count);
     if (!passkeyCount) return sendJson(res, 428, { error: 'Для корневой сессии сначала зарегистрируйте ключ доступа Windows Hello или FIDO2 в разделе безопасности аккаунта.' });
@@ -873,6 +873,55 @@ async function routeApi(req, res, url) {
     }
     logSecurityEvent(req, user.id, 'passkey_registered', { deviceType: info.credentialDeviceType || 'singleDevice', backedUp: Boolean(info.credentialBackedUp) });
     return sendJson(res, 201, { ok: true });
+  }
+
+  if (pathname === '/api/auth/passkeys/recover' && method === 'POST') {
+    requireAuth(user);
+    checkRateLimit(req, 'passkey-recovery', 3);
+    if (!user.root_session_id || user.root_session_id !== user.session_id) {
+      return sendJson(res, 403, { error: 'Восстановление ключа доступно только из исходной корневой сессии. Если она потеряна, потребуется восстановление владельцем базы данных.' });
+    }
+    const body = await readBody(req, 12_000);
+    const password = String(body.password || '');
+    const totpCode = String(body.totpCode || '');
+    let recoveryResult = '';
+    try {
+      db.exec('BEGIN IMMEDIATE');
+      const account = db.prepare('SELECT password_hash,totp_enabled FROM users WHERE id=?').get(user.id);
+      if (!account || !verifyPassword(password, account.password_hash)) {
+        db.exec('ROLLBACK');
+        return sendJson(res, 401, { error: 'Неверный текущий пароль. Ключи доступа не изменены.' });
+      }
+      if (Number(account.totp_enabled) !== 1) {
+        db.exec('ROLLBACK');
+        return sendJson(res, 403, { error: 'Для безопасного восстановления сначала должна быть включена двухфакторная аутентификация.' });
+      }
+      recoveryResult = consumeTotpOrRecoveryCode(user.id, totpCode);
+      if (!recoveryResult) {
+        db.exec('ROLLBACK');
+        return sendJson(res, 401, { error: 'Неверный код 2FA или резервный код. Ключи доступа не изменены.' });
+      }
+      const now = Date.now();
+      db.prepare('UPDATE sessions SET revoked_at=? WHERE user_id=? AND id<>? AND revoked_at IS NULL')
+        .run(now, user.id, user.session_id);
+      db.prepare('UPDATE users SET root_session_id=? WHERE id=?').run(user.session_id, user.id);
+      const removed = db.prepare('DELETE FROM passkeys WHERE user_id=?').run(user.id);
+      db.prepare('DELETE FROM webauthn_challenges WHERE user_id=?').run(user.id);
+      db.exec('COMMIT');
+      logSecurityEvent(req, user.id, 'passkeys_recovered', {
+        removedPasskeys: Number(removed.changes || 0),
+        revokedOtherSessions: true,
+        proof: recoveryResult
+      });
+      return sendJson(res, 200, {
+        ok: true,
+        removedPasskeys: Number(removed.changes || 0),
+        message: 'Старые ключи удалены, остальные сессии завершены. Зарегистрируйте новый ключ доступа.'
+      });
+    } catch (error) {
+      try { db.exec('ROLLBACK'); } catch {}
+      throw error;
+    }
   }
 
   if (pathname === '/api/auth/root-proof/options' && method === 'GET') {
