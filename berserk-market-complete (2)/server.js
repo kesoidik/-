@@ -817,8 +817,30 @@ async function routeApi(req, res, url) {
   if (pathname === '/api/auth/passkeys/status' && method === 'GET') {
     requireAuth(user);
     const row = db.prepare('SELECT totp_enabled FROM users WHERE id=?').get(user.id);
-    const passkeys = db.prepare('SELECT credential_id,created_at,last_used_at,device_type,backed_up FROM passkeys WHERE user_id=? ORDER BY created_at ASC').all(user.id);
-    return sendJson(res, 200, { enabled: passkeys.length > 0, count: passkeys.length, totpEnabled: Number(row?.totp_enabled || 0) === 1, passkeys: passkeys.map((item, index) => ({ id: item.credential_id.slice(0, 16), label: `Ключ доступа ${index + 1}`, createdAt: item.created_at, lastUsedAt: item.last_used_at, deviceType: item.device_type, backedUp: Boolean(item.backed_up) })), rootSession: Boolean(user.root_session_id && user.root_session_id === user.session_id) });
+    const passkeys = db.prepare('SELECT credential_id,created_at,last_used_at,device_type,backed_up,transports FROM passkeys WHERE user_id=? ORDER BY created_at ASC').all(user.id);
+    return sendJson(res, 200, { enabled: passkeys.length > 0, count: passkeys.length, totpEnabled: Number(row?.totp_enabled || 0) === 1, passkeys: passkeys.map((item, index) => ({ id: item.credential_id, label: `Ключ доступа ${index + 1}`, createdAt: item.created_at, lastUsedAt: item.last_used_at, deviceType: item.device_type, backedUp: Boolean(item.backed_up), transports: JSON.parse(item.transports || '[]') })), rootSession: Boolean(user.root_session_id && user.root_session_id === user.session_id) });
+  }
+
+  const passkeyRevokeMatch = pathname.match(/^\/api\/auth\/passkeys\/([^/]+)$/);
+  if (passkeyRevokeMatch && method === 'DELETE') {
+    requireAuth(user);
+    if (!user.root_session_id || user.root_session_id !== user.session_id) return sendJson(res, 403, { error: 'Удалять ключи доступа можно только из исходной корневой сессии.' });
+    let credentialId;
+    try { credentialId = decodeURIComponent(passkeyRevokeMatch[1]); }
+    catch { return sendJson(res, 400, { error: 'Некорректный идентификатор ключа доступа.' }); }
+    if (!credentialId || credentialId.length > 2048) return sendJson(res, 400, { error: 'Некорректный идентификатор ключа доступа.' });
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const owned = db.prepare('SELECT credential_id FROM passkeys WHERE user_id=? AND credential_id=?').get(user.id, credentialId);
+      if (!owned) { db.exec('ROLLBACK'); return sendJson(res, 404, { error: 'Ключ доступа не найден.' }); }
+      const count = Number(db.prepare('SELECT COUNT(*) AS count FROM passkeys WHERE user_id=?').get(user.id).count);
+      if (count <= 1) { db.exec('ROLLBACK'); return sendJson(res, 409, { error: 'Нельзя удалить последний ключ. Для полной очистки используйте восстановление с паролем и 2FA.' }); }
+      db.prepare('DELETE FROM passkeys WHERE user_id=? AND credential_id=?').run(user.id, credentialId);
+      db.prepare('DELETE FROM webauthn_challenges WHERE user_id=?').run(user.id);
+      db.exec('COMMIT');
+    } catch (error) { try { db.exec('ROLLBACK'); } catch {} throw error; }
+    logSecurityEvent(req, user.id, 'passkey_revoked', { credentialId: credentialId.slice(0, 18) });
+    return sendJson(res, 200, { ok: true, message: 'Ключ доступа удалён.' });
   }
 
   if (pathname === '/api/auth/passkeys/register-options' && method === 'POST') {
