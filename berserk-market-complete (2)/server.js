@@ -195,6 +195,13 @@ db.exec(`
     UNIQUE(user_id,purpose)
   );
   CREATE INDEX IF NOT EXISTS idx_pending_email_expiry ON pending_email_changes(expires_at);
+  CREATE TABLE IF NOT EXISTS password_reset_tokens (
+    token_hash TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    expires_at INTEGER NOT NULL,
+    created_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_password_reset_expiry ON password_reset_tokens(expires_at);
 
   CREATE TABLE IF NOT EXISTS passkeys (
     credential_id TEXT PRIMARY KEY,
@@ -1043,6 +1050,99 @@ async function routeApi(req, res, url) {
       } catch (error) { console.error('old backup email change alert failed:', error.code || error.message); }
     }
     return emailVerificationPage(res, 200, 'Email подтверждён', pending.purpose === 'primary' ? 'Новый основной адрес успешно установлен. Постоянный ID аккаунта, заказы и история сохранены.' : 'Резервный адрес успешно подтверждён.');
+  }
+
+  // BERSERK_PASSWORD_RECOVERY_V1: reset only a verified mailbox; keep 2FA enabled.
+  if (pathname === '/api/auth/password-reset/request' && method === 'POST') {
+    checkRateLimit(req, 'password-reset-request', 5, 15 * 60_000);
+    const body = await readBody(req, 4_000);
+    const email = String(body.email || '').trim().toLowerCase();
+    if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) && email.length <= 254) {
+      const account = db.prepare('SELECT id,email,email_verified_at FROM users WHERE email=?').get(email);
+      const baseUrl = validAppBaseUrl();
+      if (account && account.email_verified_at && baseUrl && mailConfigAvailable()) {
+        const token = crypto.randomBytes(32).toString('base64url');
+        const tokenHash = hashToken(token);
+        const now = Date.now();
+        db.prepare('DELETE FROM password_reset_tokens WHERE user_id=? OR expires_at<=?').run(account.id, now);
+        db.prepare('INSERT INTO password_reset_tokens(token_hash,user_id,expires_at,created_at) VALUES(?,?,?,?)')
+          .run(tokenHash, account.id, now + 30 * 60_000, now);
+        const resetUrl = new URL('/api/auth/password-reset', baseUrl);
+        resetUrl.searchParams.set('token', token);
+        try {
+          await sendTransactionalEmail({
+            to: account.email,
+            subject: 'Восстановление доступа — Berserk Market',
+            text: [
+              'Вы запросили сброс пароля Berserk Market.',
+              '',
+              'Чтобы задать новый пароль, откройте ссылку:',
+              resetUrl.toString(),
+              '',
+              'Ссылка действует 30 минут и используется один раз.',
+              'После сброса все активные сессии будут завершены. Если включена 2FA, она останется включённой.',
+              'Если вы не запрашивали сброс, проигнорируйте это письмо.'
+            ].join('\n')
+          });
+          logSecurityEvent(req, account.id, 'password_reset_requested');
+        } catch (error) {
+          db.prepare('DELETE FROM password_reset_tokens WHERE token_hash=?').run(tokenHash);
+          console.error('password reset email delivery failed:', error.code || error.message);
+        }
+      }
+    }
+    // Always return the same response to avoid disclosing whether an account exists.
+    return sendJson(res, 200, { ok: true, message: 'Если аккаунт с таким подтверждённым email существует и почта настроена, инструкция будет отправлена.' });
+  }
+
+  if (pathname === '/api/auth/password-reset' && (method === 'GET' || method === 'POST')) {
+    const body = method === 'POST' ? await readFormBody(req, 8_000) : {};
+    const token = String(method === 'POST' ? body.token || '' : url.searchParams.get('token') || '');
+    if (!/^[A-Za-z0-9_-]{43}$/.test(token)) return emailVerificationPage(res, 400, 'Ссылка некорректна', 'Проверьте ссылку из письма или запросите восстановление заново.');
+    const tokenHash = hashToken(token);
+    const now = Date.now();
+    const pending = db.prepare('SELECT user_id FROM password_reset_tokens WHERE token_hash=? AND expires_at>?').get(tokenHash, now);
+    if (!pending) return emailVerificationPage(res, 410, 'Ссылка недействительна', 'Ссылка уже использована, истекла или была заменена новым запросом.');
+    if (method === 'GET') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store, max-age=0', 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff' });
+      return res.end('<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Новый пароль</title><body style="font:16px system-ui;max-width:560px;margin:12vh auto;padding:24px;background:#111827;color:#f9fafb"><h1>Задайте новый пароль</h1><p>Ссылка одноразовая. После сброса все активные сессии завершатся, а 2FA останется включённой.</p><form method="post" action="/api/auth/password-reset"><input type="hidden" name="token" value="' + token + '"><label>Новый пароль (12–200 символов)<br><input required minlength="12" maxlength="200" type="password" name="password" autocomplete="new-password" style="box-sizing:border-box;width:100%;padding:12px;margin:8px 0 14px"></label><label>Повторите пароль<br><input required minlength="12" maxlength="200" type="password" name="passwordConfirm" autocomplete="new-password" style="box-sizing:border-box;width:100%;padding:12px;margin:8px 0 14px"></label><button style="padding:12px 18px;border:0;border-radius:8px;background:#60a5fa;color:#111827;font-weight:700;cursor:pointer">Сменить пароль</button></form></body></html>');
+    }
+    const password = String(body.password || '');
+    if (password.length < 12 || password.length > 200) return emailVerificationPage(res, 400, 'Пароль не подходит', 'Новый пароль должен содержать от 12 до 200 символов. Вернитесь назад и исправьте его.');
+    if (password !== String(body.passwordConfirm || '')) return emailVerificationPage(res, 400, 'Пароли не совпадают', 'Повторите ввод нового пароля.');
+    let account;
+    try {
+      db.exec('BEGIN IMMEDIATE');
+      const current = db.prepare('SELECT t.user_id,u.email FROM password_reset_tokens t JOIN users u ON u.id=t.user_id WHERE t.token_hash=? AND t.expires_at>?')
+        .get(tokenHash, Date.now());
+      if (!current) throw new Error('PASSWORD_RESET_TOKEN_INVALID');
+      const consumed = db.prepare('DELETE FROM password_reset_tokens WHERE token_hash=? AND expires_at>?').run(tokenHash, Date.now());
+      if (!consumed.changes) throw new Error('PASSWORD_RESET_TOKEN_INVALID');
+      const updated = db.prepare('UPDATE users SET password_hash=?,password_changed_at=?,root_session_id=NULL WHERE id=?')
+        .run(hashPassword(password), Date.now(), current.user_id);
+      if (!updated.changes) throw new Error('PASSWORD_RESET_ACCOUNT_MISSING');
+      db.prepare('UPDATE sessions SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL').run(Date.now(), current.user_id);
+      db.prepare('DELETE FROM auth_challenges WHERE user_id=?').run(current.user_id);
+      db.prepare('DELETE FROM webauthn_challenges WHERE user_id=?').run(current.user_id);
+      db.prepare('DELETE FROM password_reset_tokens WHERE user_id=?').run(current.user_id);
+      db.prepare('DELETE FROM pending_email_changes WHERE user_id=?').run(current.user_id);
+      account = { id: current.user_id, email: current.email };
+      db.exec('COMMIT');
+    } catch (error) {
+      try { db.exec('ROLLBACK'); } catch {}
+      if (error.message === 'PASSWORD_RESET_TOKEN_INVALID') return emailVerificationPage(res, 410, 'Ссылка недействительна', 'Ссылка уже использована или истекла. Запросите новую.');
+      return emailVerificationPage(res, 409, 'Не удалось сменить пароль', 'Аккаунт не изменён. Запросите новую ссылку и попробуйте ещё раз.');
+    }
+    logSecurityEvent(req, account.id, 'password_reset_completed', { sessionsRevoked: true, twoFactorPreserved: true });
+    createSecurityNotification(account.id, 'password_reset_completed', 'Пароль восстановлен', 'Пароль изменён через подтверждённый email. Все прежние сессии завершены; 2FA не отключена.');
+    try {
+      await sendTransactionalEmail({
+        to: account.email,
+        subject: 'Пароль Berserk Market изменён',
+        text: 'Пароль вашего аккаунта Berserk Market был изменён через процедуру восстановления. Все прежние сессии завершены, 2FA сохранена. Если это сделали не вы, немедленно обратитесь к владельцу сайта.'
+      });
+    } catch (error) { console.error('password reset alert failed:', error.code || error.message); }
+    return emailVerificationPage(res, 200, 'Пароль изменён', 'Пароль успешно обновлён. Все прежние сессии завершены. Теперь можно войти с новым паролем; если была включена 2FA, она по-прежнему потребуется.');
   }
 
   // BERSERK_ACCOUNT_PROFILE_V1: profile fields are separate from immutable account identity.
