@@ -50,6 +50,25 @@ async function apiRequest(path, options = {}) {
       throw new Error('Серверная часть не найдена на этом адресе. Сейчас хостинг, похоже, отдаёт только статические файлы. Нужен запуск Node.js-команды npm start.');
     }
   }
+  if (response.status === 401 && currentUser &&
+      !['/api/auth/me', '/api/auth/login', '/api/auth/login/2fa', '/api/auth/register', '/api/auth/logout'].includes(path)) {
+    // The server has rejected the current session (for example, it was revoked elsewhere).
+    // Clear client-side privileges immediately; the next protected action must require sign-in.
+    currentUser = null;
+    isAdmin = false;
+    orders = [];
+    try {
+      refreshAccountUI();
+      document.getElementById('adminLogin')?.style && (document.getElementById('adminLogin').style.display = 'none');
+      document.getElementById('adminDashboard')?.style && (document.getElementById('adminDashboard').style.display = 'none');
+      closeForm();
+      renderMyOrders();
+      navigateTo('account');
+      showToast('Сессия завершена. Войдите в аккаунт снова.', 'error');
+    } catch (uiError) {
+      console.warn('Не удалось обновить интерфейс после завершения сессии:', uiError);
+    }
+  }
   if (!response.ok) throw new Error(data.error || `Ошибка сервера (${response.status})`);
   if (!contentType.includes('application/json')) {
     throw new Error('Сервер вернул не JSON-ответ. Проверьте настройки Node.js-хостинга и маршруты /api.');
