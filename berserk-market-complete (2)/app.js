@@ -26,7 +26,7 @@ let currentCategory = 'all';
 let searchQuery = '';
 let isAdmin = false;
 let editingId = null;
-let settings = { tonAddress: DEFAULT_TON_ADDRESS, contactLinks: [] };
+let settings = { tonAddress: DEFAULT_TON_ADDRESS, contactLinks: [], depositWallets: [] };
 function getTonAddress() { return settings.tonAddress || DEFAULT_TON_ADDRESS; }
 let orders = [];
 let activePaymentPoll = null;
@@ -290,7 +290,7 @@ async function migrateLegacyProducts() {
 
 async function loadSettings() {
   const data = await apiRequest('/api/settings');
-  settings = { tonAddress: data.tonAddress || DEFAULT_TON_ADDRESS, contactLinks: Array.isArray(data.contactLinks) ? data.contactLinks : [] };
+  settings = { tonAddress: data.tonAddress || DEFAULT_TON_ADDRESS, contactLinks: Array.isArray(data.contactLinks) ? data.contactLinks : [], depositWallets: Array.isArray(data.depositWallets) ? data.depositWallets : [] };
 }
 
 // Load orders visible to the current session. The server decides whether this
@@ -306,9 +306,9 @@ async function loadOrders() {
 
 async function saveSettings() {
   const data = await apiRequest('/api/settings', {
-    method: 'PUT', body: JSON.stringify({ tonAddress: settings.tonAddress, contactLinks: settings.contactLinks || [] })
+    method: 'PUT', body: JSON.stringify({ tonAddress: settings.tonAddress, contactLinks: settings.contactLinks || [], depositWallets: settings.depositWallets || [] })
   });
-  settings = { tonAddress: data.tonAddress, contactLinks: Array.isArray(data.contactLinks) ? data.contactLinks : settings.contactLinks || [] };
+  settings = { tonAddress: data.tonAddress, contactLinks: Array.isArray(data.contactLinks) ? data.contactLinks : settings.contactLinks || [], depositWallets: Array.isArray(data.depositWallets) ? data.depositWallets : settings.depositWallets || [] };
 }
 
 // ===================== RENDER CATALOG =====================
@@ -1578,6 +1578,48 @@ function setupAdmin() {
     });
   }
 
+  renderDepositWallets();
+  document.getElementById('addDepositWalletBtn')?.addEventListener('click', () => {
+    const network = document.getElementById('depositWalletNetwork')?.value || '';
+    const asset = document.getElementById('depositWalletAsset')?.value || '';
+    const address = (document.getElementById('depositWalletAddress')?.value || '').trim();
+    if (!isValidAddressForNetwork(address, network)) { showToast('Адрес не соответствует выбранной сети: ' + networkAddressHint(network), 'error'); return; }
+    const wallets = settings.depositWallets || [];
+    if (wallets.some(item => item.network === network && item.asset === asset)) { showToast('Для этого актива и сети адрес уже добавлен', 'error'); return; }
+    if (wallets.length >= 30) { showToast('Можно добавить не более 30 адресов', 'error'); return; }
+    wallets.push({ network, asset, address, enabled: true });
+    settings.depositWallets = wallets;
+    document.getElementById('depositWalletAddress').value = '';
+    renderDepositWallets();
+  });
+  document.getElementById('depositWalletList')?.addEventListener('click', event => {
+    const button = event.target.closest('button[data-wallet-remove]');
+    if (!button) return;
+    const index = Number(button.dataset.walletRemove);
+    if (!Number.isInteger(index) || index < 0 || index >= (settings.depositWallets || []).length) return;
+    settings.depositWallets.splice(index, 1);
+    renderDepositWallets();
+  });
+  document.getElementById('depositWalletList')?.addEventListener('change', event => {
+    const checkbox = event.target.closest('input[data-wallet-enabled]');
+    if (!checkbox) return;
+    const index = Number(checkbox.dataset.walletEnabled);
+    if (!Number.isInteger(index) || !settings.depositWallets?.[index]) return;
+    settings.depositWallets[index].enabled = checkbox.checked;
+  });
+  document.getElementById('saveDepositWalletsBtn')?.addEventListener('click', async () => {
+    const button = document.getElementById('saveDepositWalletsBtn');
+    button.disabled = true;
+    try {
+      await saveSettings();
+      const saved = document.getElementById('depositWalletSaved');
+      if (saved) { saved.style.display = 'inline'; setTimeout(() => { saved.style.display = 'none'; }, 2200); }
+      showToast('Адреса кошельков сохранены', 'success');
+      renderDepositWallets();
+    } catch (error) { showToast(error.message || 'Не удалось сохранить адреса', 'error'); }
+    finally { button.disabled = false; }
+  });
+
   const settingsBox = document.getElementById('tonSettingsBox');
   if (settingsBox && !document.getElementById('contactLinksEditor')) {
     const editor = document.createElement('div'); editor.id = 'contactLinksEditor'; editor.style.cssText = 'margin-top:20px;padding-top:16px;border-top:1px solid var(--border);';
@@ -1592,6 +1634,21 @@ function setupAdmin() {
   }
   const editorInput=document.getElementById('contactLinksInput');
   if(editorInput) editorInput.value=(settings.contactLinks||[]).map(x=>`${x.label}|${x.url}`).join('\n');
+}
+
+function renderDepositWallets() {
+  const container = document.getElementById('depositWalletList');
+  if (!container) return;
+  const wallets = Array.isArray(settings.depositWallets) ? settings.depositWallets : [];
+  if (!wallets.length) {
+    container.innerHTML = '<div style="padding:12px;border:1px dashed var(--border);border-radius:8px;color:var(--text-muted);font-size:.86rem;">Адреса ещё не добавлены. Старый TON-адрес продолжает работать для существующих заказов.</div>';
+    return;
+  }
+  const networkNames = { TON: 'TON', SOL: 'Solana', TRX: 'TRON', ETH: 'Ethereum', BNB: 'BNB Smart Chain', BASE: 'Base' };
+  container.innerHTML = wallets.map((wallet, index) => '<div style="display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:10px;align-items:center;padding:10px;border:1px solid var(--border);border-radius:8px;">' +
+    '<input type="checkbox" data-wallet-enabled="' + index + '"' + (wallet.enabled !== false ? ' checked' : '') + ' aria-label="Включить адрес">' +
+    '<div style="min-width:0;"><strong>' + escapeHtml(wallet.asset) + ' · ' + escapeHtml(networkNames[wallet.network] || wallet.network) + '</strong><div style="font-family:monospace;font-size:.76rem;overflow-wrap:anywhere;color:var(--text-muted);">' + escapeHtml(wallet.address) + '</div></div>' +
+    '<button type="button" class="btn btn-outline" data-wallet-remove="' + index + '" style="padding:5px 9px;">Удалить</button></div>').join('');
 }
 
 function checkAdminAuth() {
