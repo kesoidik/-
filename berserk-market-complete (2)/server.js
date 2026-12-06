@@ -170,6 +170,18 @@ db.exec(`
     created_at INTEGER NOT NULL
   );
   CREATE INDEX IF NOT EXISTS idx_security_events_user_created ON security_events(user_id, created_at DESC);
+  CREATE TABLE IF NOT EXISTS security_notifications (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    notification_type TEXT NOT NULL,
+    title TEXT NOT NULL,
+    message TEXT NOT NULL,
+    details TEXT NOT NULL DEFAULT '{}',
+    read_at INTEGER,
+    created_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_security_notifications_user_created ON security_notifications(user_id, created_at DESC);
+
   CREATE TABLE IF NOT EXISTS passkeys (
     credential_id TEXT PRIMARY KEY,
     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -464,6 +476,32 @@ function hashToken(token) {
     db.prepare('INSERT INTO security_events(user_id,event_type,details,ip_hash,user_agent,created_at) VALUES(?,?,?,?,?,?)')
       .run(Number.isSafeInteger(Number(userId)) && Number(userId) > 0 ? Number(userId) : null, String(eventType).slice(0, 64), safeDetails, ipHash, userAgent, Date.now());
   } catch (error) { console.error('security event logging failed:', error.message); }
+}
+function createSecurityNotification(userId, type, title, message, details = {}) {
+  try {
+    db.prepare('INSERT INTO security_notifications(user_id,notification_type,title,message,details,created_at) VALUES(?,?,?,?,?,?)')
+      .run(userId, String(type).slice(0, 64), String(title).slice(0, 160), String(message).slice(0, 500), JSON.stringify(details).slice(0, 2000), Date.now());
+  } catch (error) { console.error('security notification failed:', error.message); }
+}
+function inspectSuccessfulLogin(req, userId) {
+  const ip = String(req.socket?.remoteAddress || '').slice(0, 128);
+  const ipHash = ip ? hashToken(ip) : '';
+  const userAgent = String(req.headers['user-agent'] || '').slice(0, 256);
+  const previous = db.prepare("SELECT ip_hash,user_agent FROM security_events WHERE user_id=? AND event_type IN ('login_succeeded','login_succeeded_2fa') ORDER BY created_at DESC LIMIT 1").get(userId);
+  if (!previous) return;
+  const clientToken = cookieValue(req, 'bm_client');
+  const validClientToken = /^[A-Za-z0-9_-]{43}$/.test(clientToken);
+  const knownClient = validClientToken ? db.prepare('SELECT id FROM session_clients WHERE user_id=? AND client_hash=? LIMIT 1').get(userId, hashToken(clientToken)) : null;
+  const newDevice = !knownClient;
+  const newNetwork = Boolean(previous.ip_hash && ipHash && previous.ip_hash !== ipHash);
+  if (!newDevice && !newNetwork) return;
+  const reasons = [];
+  if (newDevice) reasons.push('браузер не встречался в сессиях этого аккаунта');
+  if (newNetwork) reasons.push('изменился сетевой IP-отпечаток');
+  const details = { newDevice, newNetwork, ipFingerprint: ipHash ? ipHash.slice(0, 12) : '', deviceName: String(userAgent || 'Неизвестный браузер').slice(0, 160) };
+  logSecurityEvent(req, userId, 'suspicious_login', details);
+  createSecurityNotification(userId, 'suspicious_login', 'Новый вход в аккаунт',
+    'Вход выполнен с нового браузера или из новой сети. Если это были не вы, завершите неизвестные сессии и смените пароль.', details);
 }
 function guestTokenHash(req) {
   const token = cookieValue(req, 'bm_guest');
@@ -767,7 +805,7 @@ async function routeApi(req, res, url) {
   // root session must carry a fresh, path-bound WebAuthn assertion from its registered authenticator.
   const rootSession = Boolean(user && user.root_session_id && user.session_id === user.root_session_id);
   const mutatingMethod = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method);
-  const passkeyBootstrapPaths = new Set(['/api/auth/logout', '/api/auth/passkeys/register-options', '/api/auth/passkeys/register-verify', '/api/auth/passkeys/recover']);
+  const passkeyBootstrapPaths = new Set(['/api/auth/logout', '/api/auth/passkeys/register-options', '/api/auth/passkeys/register-verify', '/api/auth/passkeys/recover', '/api/auth/security-notifications/read-all']);
   if (rootSession && mutatingMethod && !passkeyBootstrapPaths.has(pathname)) {
     const passkeyCount = Number(db.prepare('SELECT COUNT(*) AS count FROM passkeys WHERE user_id=?').get(user.id).count);
     if (!passkeyCount) return sendJson(res, 428, { error: 'Для корневой сессии сначала зарегистрируйте ключ доступа Windows Hello или FIDO2 в разделе безопасности аккаунта.' });
@@ -1101,6 +1139,18 @@ async function routeApi(req, res, url) {
     return sendJson(res, 200, { ok: true, loginLocked: body.enabled });
   }
 // BERSERK_SESSION_MANAGEMENT_V1: authenticated device/session management.
+  if (pathname === '/api/auth/security-notifications' && method === 'GET') {
+    requireAuth(user);
+    const notifications = db.prepare('SELECT id,notification_type,title,message,details,read_at,created_at FROM security_notifications WHERE user_id=? ORDER BY created_at DESC LIMIT 30')
+      .all(user.id).map(item => ({ id: item.id, type: item.notification_type, title: item.title, message: item.message,
+        details: (() => { try { return JSON.parse(item.details); } catch { return {}; } })(), readAt: item.read_at, createdAt: item.created_at }));
+    return sendJson(res, 200, { notifications, unreadCount: notifications.filter(item => !item.readAt).length });
+  }
+  if (pathname === '/api/auth/security-notifications/read-all' && method === 'POST') {
+    requireAuth(user);
+    const result = db.prepare('UPDATE security_notifications SET read_at=? WHERE user_id=? AND read_at IS NULL').run(Date.now(), user.id);
+    return sendJson(res, 200, { ok: true, markedRead: result.changes });
+  }
   if (pathname === '/api/auth/security-events' && method === 'GET') {
     requireAuth(user);
     const events = db.prepare('SELECT id,event_type,details,ip_hash,user_agent,created_at FROM security_events WHERE user_id=? ORDER BY created_at DESC LIMIT 50')
@@ -1218,8 +1268,8 @@ async function routeApi(req, res, url) {
     const email = String(body.email || '').trim().toLowerCase();
     const password = String(body.password || '');
     const row = db.prepare('SELECT id,email,password_hash,role,login_locked,totp_enabled,root_session_id FROM users WHERE email=?').get(email);
-    if (!row || !verifyPassword(password, row.password_hash)) { logSecurityEvent(req, row?.id || null, 'login_failed'); return sendJson(res, 401, { error: 'Неверный email или пароль' }); }
-    if (Number(row.login_locked) === 1) return sendJson(res, 403, { error: 'Новые входы в этот аккаунт запрещены. Используйте уже открытую сессию, чтобы изменить настройку.' });
+    if (!row || !verifyPassword(password, row.password_hash)) { logSecurityEvent(req, row?.id || null, 'login_failed', { stage: 'password' }); return sendJson(res, 401, { error: 'Неверный email или пароль' }); }
+    if (Number(row.login_locked) === 1) { logSecurityEvent(req, row.id, 'login_blocked'); return sendJson(res, 403, { error: 'Новые входы в этот аккаунт запрещены. Используйте уже открытую сессию, чтобы изменить настройку.' }); }
     if (Number(row.totp_enabled) === 1) {
       db.prepare('DELETE FROM auth_challenges WHERE expires_at<=?').run(Date.now());
       const challengeToken = crypto.randomBytes(32).toString('base64url');
@@ -1237,6 +1287,7 @@ async function routeApi(req, res, url) {
       .run(details.id, tokenHash, row.id, expiresAt, Date.now(), details.deviceName, details.userAgent, details.ipAddress, Date.now());
     row.root_session_id = assignRootSessionIfMissing(row.id);
     linkGuestOrdersToUser(req, row.id);
+    inspectSuccessfulLogin(req, row.id);
     logSecurityEvent(req, row.id, 'login_succeeded');
     return sendJson(res, 200, { user: publicUser({ ...row, role, session_id: details.id }) }, { 'Set-Cookie': sessionCookie(token, SESSION_DAYS * 86400) });
   }
@@ -1264,6 +1315,7 @@ async function routeApi(req, res, url) {
       return sendJson(res, 403, { error: 'Новые входы в этот аккаунт запрещены.' });
     }
     if (!consumeTotpOrRecoveryCode(account.id, body.code)) {
+      logSecurityEvent(req, account.id, 'login_failed_2fa', { stage: 'totp' });
       const current = db.prepare('SELECT attempts FROM auth_challenges WHERE token_hash=?').get(challengeHash);
       if (!current || Number(current.attempts) >= 5) db.prepare('DELETE FROM auth_challenges WHERE token_hash=?').run(challengeHash);
       return sendJson(res, 401, { error: 'Неверный код 2FA или резервный код.' });
@@ -1278,6 +1330,7 @@ async function routeApi(req, res, url) {
       .run(details.id, hashToken(token), account.id, expiresAt, Date.now(), details.deviceName, details.userAgent, details.ipAddress, Date.now());
     account.root_session_id = assignRootSessionIfMissing(account.id);
     linkGuestOrdersToUser(req, account.id);
+    inspectSuccessfulLogin(req, account.id);
     logSecurityEvent(req, account.id, 'login_succeeded_2fa');
     return sendJson(res, 200, { user: publicUser({ ...account, role, session_id: details.id }) }, { 'Set-Cookie': sessionCookie(token, SESSION_DAYS * 86400) });
   }
