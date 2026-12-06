@@ -1566,6 +1566,8 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname.startsWith('/api/')) await routeApi(req, res, url);
     else serveStatic(req, res, url);
   } catch (error) {
+    // Drain any request body left unread when an age gate returns a WebAuthn challenge.
+    if (typeof req.resume === 'function') req.resume();
     if (!res.headersSent) sendJson(res, error.status || 500, {
       error: error.status ? error.message : 'Внутренняя ошибка сервера',
       ...(error.sessionInvalid ? { sessionInvalid: true } : {}),
