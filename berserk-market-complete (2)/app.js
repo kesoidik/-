@@ -34,6 +34,12 @@ let currentUser = null;
 
 async function apiRequest(path, options = {}) {
   const headers = { ...(options.body ? { 'Content-Type': 'application/json' } : {}), ...(options.headers || {}) };
+  const requestMethod = String(options.method || 'GET').toUpperCase();
+  const requestPath = String(path).split('?')[0];
+  const passkeyExemptPaths = ['/api/auth/logout', '/api/auth/passkeys/register-options', '/api/auth/passkeys/register-verify'];
+  if (currentUser?.isAdmin && currentUser?.isRootSession && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(requestMethod) && !passkeyExemptPaths.includes(requestPath)) {
+    headers['X-BM-Passkey-Proof'] = JSON.stringify(await createRootPasskeyProof(requestPath, requestMethod));
+  }
   let response;
   try {
     response = await fetch(path, { ...options, headers, credentials: 'same-origin' });
@@ -76,6 +82,47 @@ async function apiRequest(path, options = {}) {
   return data;
 }
 
+
+function base64UrlToBytes(value) {
+  const normalized = String(value || '').replace(/-/g, '+').replace(/_/g, '/');
+  const padded = normalized + '='.repeat((4 - normalized.length % 4) % 4);
+  const binary = atob(padded);
+  return Uint8Array.from(binary, char => char.charCodeAt(0));
+}
+function bytesToBase64Url(value) {
+  const bytes = new Uint8Array(value);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+  return btoa(binary).replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/g, '');
+}
+function preparePublicKeyOptions(options) {
+  const prepared = { ...options, challenge: base64UrlToBytes(options.challenge) };
+  if (options.user?.id) prepared.user = { ...options.user, id: base64UrlToBytes(options.user.id) };
+  if (Array.isArray(options.allowCredentials)) prepared.allowCredentials = options.allowCredentials.map(item => ({ ...item, id: base64UrlToBytes(item.id) }));
+  if (Array.isArray(options.excludeCredentials)) prepared.excludeCredentials = options.excludeCredentials.map(item => ({ ...item, id: base64UrlToBytes(item.id) }));
+  return prepared;
+}
+function serializeWebAuthnCredential(credential) {
+  const response = credential.response;
+  const result = { id: credential.id, rawId: bytesToBase64Url(credential.rawId), type: credential.type, response: {} };
+  if (response.clientDataJSON) result.response.clientDataJSON = bytesToBase64Url(response.clientDataJSON);
+  if (response.attestationObject) result.response.attestationObject = bytesToBase64Url(response.attestationObject);
+  if (response.authenticatorData) result.response.authenticatorData = bytesToBase64Url(response.authenticatorData);
+  if (response.signature) result.response.signature = bytesToBase64Url(response.signature);
+  if (response.userHandle) result.response.userHandle = bytesToBase64Url(response.userHandle);
+  if (typeof response.getTransports === 'function') result.response.transports = response.getTransports();
+  if (typeof credential.getClientExtensionResults === 'function') result.clientExtensionResults = credential.getClientExtensionResults();
+  if (credential.authenticatorAttachment) result.authenticatorAttachment = credential.authenticatorAttachment;
+  return result;
+}
+async function createRootPasskeyProof(targetPath, targetMethod) {
+  if (!window.PublicKeyCredential || !navigator.credentials?.get) throw new Error('Этот браузер не поддерживает WebAuthn. Откройте Berserk Market в актуальном браузере через localhost или HTTPS.');
+  const query = new URLSearchParams({ method: targetMethod, path: targetPath });
+  const challengeData = await apiRequest('/api/auth/root-proof/options?' + query.toString());
+  const assertion = await navigator.credentials.get({ publicKey: preparePublicKeyOptions(challengeData.options) });
+  if (!assertion) throw new Error('Подтверждение ключом доступа отменено. Операция не выполнена.');
+  return { requestId: challengeData.requestId, response: serializeWebAuthnCredential(assertion) };
+}
 
 // ===================== INIT =====================
 document.addEventListener('DOMContentLoaded', async () => {
@@ -631,6 +678,7 @@ function setupAccount() {
     if (codes) codes.textContent = '';
   });
   document.getElementById('sessionRenewalBtn')?.addEventListener('click', renewCurrentSession);
+  document.getElementById('passkeyRegisterBtn')?.addEventListener('click', registerAccountPasskey);
 }
 
 function refreshAccountUI() {
@@ -656,6 +704,7 @@ function refreshAccountUI() {
     loadAccountLoginLock();
     loadSessionRenewalStatus();
     loadTotpStatus();
+    loadPasskeyStatus();
   } else {
     accountLoginLocked = false;
     renderAccountLoginLock();
@@ -957,6 +1006,62 @@ function renderSecuritySessions(data) {
   }).join('');
 }
 
+
+async function loadPasskeyStatus() {
+  const panel = document.getElementById('passkeySecurityPanel');
+  const status = document.getElementById('passkeySecurityStatus');
+  const button = document.getElementById('passkeyRegisterBtn');
+  if (!panel || !currentUser) return;
+  panel.style.display = currentUser.isAdmin && currentUser.isRootSession ? 'block' : 'none';
+  if (!currentUser.isAdmin || !currentUser.isRootSession) return;
+  try {
+    const data = await apiRequest('/api/auth/passkeys/status');
+    if (status) status.textContent = data.count
+      ? 'Зарегистрировано ключей доступа: ' + data.count + '. Подтверждение требуется для каждого изменяющего действия корневой сессии.'
+      : 'Ключ доступа ещё не зарегистрирован. До регистрации изменяющие действия корневой сессии будут заблокированы.';
+    if (button) button.textContent = data.count ? 'Добавить ещё один ключ доступа' : 'Зарегистрировать Windows Hello / FIDO2';
+  } catch (error) {
+    if (status) status.textContent = error.message || 'Не удалось проверить ключи доступа.';
+  }
+}
+
+async function registerAccountPasskey() {
+  const button = document.getElementById('passkeyRegisterBtn');
+  const status = document.getElementById('passkeySecurityStatus');
+  if (!window.PublicKeyCredential || !navigator.credentials?.create) {
+    showToast('Браузер не поддерживает регистрацию WebAuthn. Используйте актуальный браузер через localhost или HTTPS.', 'error');
+    return;
+  }
+  const password = window.prompt('Введите текущий пароль аккаунта для регистрации ключа доступа:');
+  if (password === null || !password) return;
+  let totpCode = '';
+  try {
+    const currentStatus = await apiRequest('/api/auth/passkeys/status');
+    if (currentStatus.totpEnabled) {
+      totpCode = window.prompt('Введите код 2FA или один резервный код:') || '';
+      if (!totpCode) throw new Error('Регистрация отменена: требуется подтверждение 2FA.');
+    }
+    if (button) button.disabled = true;
+    if (status) status.textContent = 'Подготавливаем регистрацию ключа…';
+    const challenge = await apiRequest('/api/auth/passkeys/register-options', {
+      method: 'POST', body: JSON.stringify({ password, totpCode })
+    });
+    const credential = await navigator.credentials.create({ publicKey: preparePublicKeyOptions(challenge.options) });
+    if (!credential) throw new Error('Регистрация ключа доступа отменена.');
+    await apiRequest('/api/auth/passkeys/register-verify', {
+      method: 'POST', body: JSON.stringify({ requestId: challenge.requestId, response: serializeWebAuthnCredential(credential) })
+    });
+    showToast('Ключ доступа зарегистрирован', 'success');
+    await loadPasskeyStatus();
+    await loadSecurityEvents();
+  } catch (error) {
+    if (status) status.textContent = error.message || 'Не удалось зарегистрировать ключ доступа.';
+    showToast(error.message || 'Не удалось зарегистрировать ключ доступа.', 'error');
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
 async function loadSecurityEvents() {
   const list = document.getElementById('securityEventsList');
   const status = document.getElementById('securityEventsStatus');
@@ -967,7 +1072,7 @@ async function loadSecurityEvents() {
   try {
     const data = await apiRequest('/api/auth/security-events');
     const events = Array.isArray(data.events) ? data.events : [];
-    const labels = { account_registered: 'Аккаунт создан', login_succeeded: 'Успешный вход', login_succeeded_2fa: 'Успешный вход с 2FA', login_failed: 'Неудачная попытка входа', logout: 'Выход из аккаунта', session_revoked: 'Сессия завершена' };
+    const labels = { account_registered: 'Аккаунт создан', login_succeeded: 'Успешный вход', login_succeeded_2fa: 'Успешный вход с 2FA', login_failed: 'Неудачная попытка входа', logout: 'Выход из аккаунта', session_revoked: 'Сессия завершена', passkey_registered: 'Зарегистрирован ключ доступа', root_action_passkey_verified: 'Подтверждено действие корневой сессии', root_action_passkey_failed: 'Неудачная проверка ключа доступа' };
     if (status) status.textContent = events.length ? 'Последние события безопасности: ' + events.length : 'Событий пока нет.';
     list.innerHTML = events.length ? events.map(event => {
       const label = labels[event.type] || 'Событие безопасности';
