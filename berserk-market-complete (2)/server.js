@@ -1594,6 +1594,15 @@ async function routeApi(req, res, url) {
         details: (() => { try { return JSON.parse(item.details); } catch { return {}; } })(), readAt: item.read_at, createdAt: item.created_at }));
     return sendJson(res, 200, { notifications, unreadCount: notifications.filter(item => !item.readAt).length });
   }
+  const notificationReadMatch = pathname.match(/^\\/api\\/auth\\/security-notifications\\/(\\d+)\\/read$/);
+  if (notificationReadMatch && method === 'POST') {
+    requireAuth(user);
+    const notificationId = Number(notificationReadMatch[1]);
+    if (!Number.isSafeInteger(notificationId) || notificationId <= 0) return sendJson(res, 400, { error: 'Некорректный идентификатор предупреждения.' });
+    const result = db.prepare('UPDATE security_notifications SET read_at=COALESCE(read_at,?) WHERE id=? AND user_id=?').run(Date.now(), notificationId, user.id);
+    if (!result.changes) return sendJson(res, 404, { error: 'Предупреждение не найдено.' });
+    return sendJson(res, 200, { ok: true });
+  }
   if (pathname === '/api/auth/security-notifications/read-all' && method === 'POST') {
     requireAuth(user);
     const result = db.prepare('UPDATE security_notifications SET read_at=? WHERE user_id=? AND read_at IS NULL').run(Date.now(), user.id);
