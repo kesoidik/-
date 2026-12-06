@@ -94,6 +94,21 @@
               <button id="accountLogoutBtn" class="btn btn-outline">Выйти</button>
             </div>
           </div>
+          <section id="accountPasswordChangeBox" style="margin-top:20px;padding:14px;border:1px solid var(--border);border-radius:10px;background:rgba(255,255,255,.035);">
+            <strong>Смена пароля</strong>
+            <p style="color:var(--text-muted);font-size:.8rem;margin:5px 0 12px;">Для подтверждения потребуется текущий пароль и, если включена, 2FA. Новый пароль — не менее 12 символов.</p>
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:8px;">
+              <input id="accountPasswordCurrent" type="password" autocomplete="current-password" maxlength="200" placeholder="Текущий пароль" style="width:100%;padding:9px 11px;background:rgba(255,255,255,.06);border:1px solid var(--border);border-radius:8px;color:var(--text);">
+              <input id="accountPasswordNew" type="password" autocomplete="new-password" minlength="12" maxlength="200" placeholder="Новый пароль (12+ символов)" style="width:100%;padding:9px 11px;background:rgba(255,255,255,.06);border:1px solid var(--border);border-radius:8px;color:var(--text);">
+              <input id="accountPasswordConfirm" type="password" autocomplete="new-password" minlength="12" maxlength="200" placeholder="Повторите новый пароль" style="width:100%;padding:9px 11px;background:rgba(255,255,255,.06);border:1px solid var(--border);border-radius:8px;color:var(--text);">
+              <input id="accountPasswordTotp" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="64" placeholder="Код 2FA / резервный, если включена" style="width:100%;padding:9px 11px;background:rgba(255,255,255,.06);border:1px solid var(--border);border-radius:8px;color:var(--text);">
+            </div>
+            <label style="display:flex;align-items:flex-start;gap:8px;margin:12px 0;color:var(--text-muted);font-size:.82rem;">
+              <input id="accountPasswordRevokeOthers" type="checkbox" style="margin-top:3px;">
+              <span>После смены пароля завершить все остальные активные сессии, сохранив текущую</span>
+            </label>
+            <button type="button" id="accountPasswordChangeBtn" class="btn btn-outline">Изменить пароль</button>
+          </section>
           <!-- BERSERK_SECURITY_UI_V1 -->
           <section id="accountSecurityPanel" style="margin-top:26px;padding-top:22px;border-top:1px solid var(--border, rgba(255,255,255,.12));">
             <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;">
