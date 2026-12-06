@@ -1145,6 +1145,68 @@ async function routeApi(req, res, url) {
   }
 
   // BERSERK_ACCOUNT_PROFILE_V1: profile fields are separate from immutable account identity.
+  // BERSERK_ACCOUNT_DATA_EXPORT_V1: export only user-owned data; never expose credentials or token hashes.
+  if (pathname === '/api/auth/export' && method === 'GET') {
+    requireAuth(user);
+    checkRateLimit(req, 'account-data-export', 3, 60 * 60_000);
+    const account = db.prepare(`
+      SELECT id,email,role,created_at,backup_email,backup_email_verified_at,
+             display_name,bio,email_verified_at,password_changed_at,email_changed_at,
+             backup_email_changed_at,login_locked,totp_enabled
+      FROM users WHERE id=?
+    `).get(user.id);
+    if (!account) return sendJson(res, 404, { error: 'Аккаунт не найден.' });
+    const orders = db.prepare('SELECT id,data,created_at FROM orders WHERE user_id=? ORDER BY created_at DESC').all(user.id)
+      .map(row => {
+        let orderData;
+        try { orderData = JSON.parse(row.data); } catch { orderData = { rawDataUnavailable: true }; }
+        return { id: row.id, createdAt: row.created_at, data: orderData };
+      });
+    const sessions = db.prepare(`
+      SELECT id,device_name,user_agent,ip_address,created_at,last_seen_at,expires_at,revoked_at
+      FROM sessions WHERE user_id=? ORDER BY created_at DESC
+    `).all(user.id);
+    const browserClients = db.prepare(`
+      SELECT id,session_id,device_name,user_agent,ip_address,created_at,last_seen_at
+      FROM session_clients WHERE user_id=? ORDER BY created_at DESC
+    `).all(user.id);
+    const securityEvents = db.prepare(`
+      SELECT event_type,details,ip_hash,user_agent,created_at
+      FROM security_events WHERE user_id=? ORDER BY created_at DESC LIMIT 500
+    `).all(user.id).map(event => {
+      let details = {};
+      try { details = JSON.parse(event.details || '{}'); } catch {}
+      return { type: event.event_type, details, ipFingerprint: event.ip_hash ? event.ip_hash.slice(0, 12) : '', userAgent: event.user_agent, createdAt: event.created_at };
+    });
+    const notifications = db.prepare(`
+      SELECT notification_type,title,message,details,read_at,created_at
+      FROM security_notifications WHERE user_id=? ORDER BY created_at DESC LIMIT 500
+    `).all(user.id).map(item => {
+      let details = {};
+      try { details = JSON.parse(item.details || '{}'); } catch {}
+      return { type: item.notification_type, title: item.title, message: item.message, details, readAt: item.read_at, createdAt: item.created_at };
+    });
+    const passkeys = db.prepare('SELECT created_at,last_used_at,device_type,backed_up,transports FROM passkeys WHERE user_id=? ORDER BY created_at').all(user.id)
+      .map(item => ({ createdAt: item.created_at, lastUsedAt: item.last_used_at, deviceType: item.device_type, backedUp: Boolean(item.backed_up), transports: (() => { try { return JSON.parse(item.transports || '[]'); } catch { return []; } })() }));
+    const pendingEmailChanges = db.prepare('SELECT purpose,target_email,expires_at,created_at FROM pending_email_changes WHERE user_id=? ORDER BY created_at DESC').all(user.id);
+    return sendJson(res, 200, {
+      format: 'berserk-market-account-export',
+      version: 1,
+      generatedAt: Date.now(),
+      account: {
+        id: account.id, email: account.email, role: account.role, createdAt: account.created_at,
+        backupEmail: account.backup_email || '', backupEmailVerifiedAt: account.backup_email_verified_at,
+        displayName: account.display_name || '', bio: account.bio || '',
+        emailVerifiedAt: account.email_verified_at, passwordChangedAt: account.password_changed_at,
+        emailChangedAt: account.email_changed_at, backupEmailChangedAt: account.backup_email_changed_at,
+        newLoginsLocked: Boolean(account.login_locked), twoFactorEnabled: Boolean(account.totp_enabled)
+      },
+      orders, sessions, browserClients, securityEvents, securityNotifications: notifications,
+      passkeys, pendingEmailChanges,
+      excludedForSecurity: ['password hashes', 'TOTP secrets', 'recovery-code hashes', 'passkey public keys', 'session and browser tokens', 'email-verification and password-reset tokens']
+    });
+  }
+
   if (pathname === '/api/auth/profile' && method === 'GET') {
     requireAuth(user);
     const profile = db.prepare('SELECT email,email_verified_at,backup_email,backup_email_verified_at,display_name,bio FROM users WHERE id=?').get(user.id);
