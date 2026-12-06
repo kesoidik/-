@@ -1,0 +1,37 @@
+name: Root session security checks
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'berserk-market-complete (2)/**'
+      - '.github/workflows/root-session-security-check.yml'
+  push:
+    branches: [fix/session-root-client-auth-20261206]
+    paths:
+      - 'berserk-market-complete (2)/**'
+      - '.github/workflows/root-session-security-check.yml'
+
+jobs:
+  syntax-and-dependency-check:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: 'berserk-market-complete (2)'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: 'berserk-market-complete (2)/package-lock.json'
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+      - name: Check server syntax
+        run: node --check server.js
+      - name: Check frontend syntax
+        run: node --check app.js
+      - name: Validate package metadata
+        run: node -e "JSON.parse(require('node:fs').readFileSync('package.json', 'utf8')); console.log('package.json OK')"
