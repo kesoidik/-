@@ -1537,6 +1537,8 @@ function renderMyOrders() {
 
 // ===================== ADMIN =====================
 function setupAdmin() {
+  document.getElementById('refreshAdminUsersBtn')?.addEventListener('click', loadAdminUsers);
+  document.getElementById('adminUsersTableBody')?.addEventListener('click', handleAdminUserAction);
   document.getElementById('refreshAdminAuditBtn')?.addEventListener('click', () => loadAdminAudit(true));
   document.getElementById('adminAuditMoreBtn')?.addEventListener('click', () => loadAdminAudit(false));
   document.getElementById('adminGoAccountBtn')?.addEventListener('click', () => navigateTo('account'));
@@ -1621,6 +1623,57 @@ async function logout() {
   showToast('Вы вышли из аккаунта', 'success');
 }
 
+async function loadAdminUsers() {
+  const status = document.getElementById('adminUsersStatus');
+  const body = document.getElementById('adminUsersTableBody');
+  if (!status || !body) return;
+  status.textContent = 'Загрузка аккаунтов…';
+  try {
+    const result = await apiRequest('/api/admin/users');
+    const users = Array.isArray(result.users) ? result.users : [];
+    body.innerHTML = users.map(account => {
+      const protectedOwner = Boolean(account.protectedOwner);
+      const roleAction = account.role === 'admin' ? 'customer' : 'admin';
+      const roleLabel = account.role === 'admin' ? 'Администратор' : 'Покупатель';
+      return '<tr><td>#' + Number(account.id) + '<br>' + escapeHtml(account.email) + '</td>' +
+        '<td>' + roleLabel + '</td><td>' + (account.twoFactorEnabled ? 'Включена' : 'Нет') + '</td>' +
+        '<td>' + (account.emailVerified ? 'Подтверждён' : 'Не подтверждён') + '</td>' +
+        '<td>' + (account.loginLocked ? 'Запрещены' : 'Разрешены') + '</td><td>' +
+        (protectedOwner ? '<span style="color:var(--text-muted)">Защищённый владелец</span>' :
+          '<button class="btn btn-outline" type="button" data-admin-user-action="role" data-user-id="' + Number(account.id) + '" data-value="' + roleAction + '">' + (roleAction === 'admin' ? 'Назначить админом' : 'Снять админа') + '</button> ' +
+          '<button class="btn btn-outline" type="button" data-admin-user-action="lock" data-user-id="' + Number(account.id) + '" data-value="' + (!account.loginLocked) + '">' + (account.loginLocked ? 'Разрешить входы' : 'Запретить входы') + '</button>') +
+        '</td></tr>';
+    }).join('') || '<tr><td colspan="6">Аккаунтов нет.</td></tr>';
+    status.textContent = 'Аккаунтов: ' + users.length + (users.length === 500 ? ' (показаны первые 500)' : '');
+  } catch (error) {
+    status.textContent = 'Не удалось загрузить аккаунты: ' + (error.message || 'ошибка');
+    body.innerHTML = '<tr><td colspan="6">Ошибка загрузки.</td></tr>';
+  }
+}
+
+async function handleAdminUserAction(event) {
+  const button = event.target.closest('button[data-admin-user-action]');
+  if (!button) return;
+  const id = Number(button.dataset.userId);
+  const action = button.dataset.adminUserAction;
+  const value = button.dataset.value;
+  const payload = action === 'role' ? { role: value } : { loginLocked: value === 'true' };
+  const confirmation = action === 'role'
+    ? (value === 'admin' ? 'Назначить этому аккаунту права администратора?' : 'Снять права администратора?')
+    : (payload.loginLocked ? 'Запретить этому аккаунту новые входы?' : 'Разрешить этому аккаунту новые входы?');
+  if (!window.confirm(confirmation)) return;
+  button.disabled = true;
+  try {
+    await apiRequest('/api/admin/users/' + id, { method: 'PATCH', body: JSON.stringify(payload) });
+    showToast('Настройки аккаунта обновлены. Действие записано в журнал.', 'success');
+    await loadAdminUsers();
+    await loadAdminAudit(true);
+  } catch (error) {
+    showToast(error.message || 'Не удалось изменить аккаунт', 'error');
+    button.disabled = false;
+  }
+}
+
 let adminAuditBefore = null;
 async function loadAdminAudit(reset = true) {
   const status = document.getElementById('adminAuditStatus');
@@ -1663,6 +1716,7 @@ async function showDashboard() {
   updateStats();
   renderAdminTable();
   loadAdminAudit(true);
+  loadAdminUsers();
   try { await loadOrders(); } catch (error) { showToast(error.message, 'error'); }
 }
 
