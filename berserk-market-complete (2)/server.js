@@ -1594,7 +1594,7 @@ async function routeApi(req, res, url) {
         details: (() => { try { return JSON.parse(item.details); } catch { return {}; } })(), readAt: item.read_at, createdAt: item.created_at }));
     return sendJson(res, 200, { notifications, unreadCount: notifications.filter(item => !item.readAt).length });
   }
-  const notificationReadMatch = pathname.match(/^\\/api\\/auth\\/security-notifications\\/(\\d+)\\/read$/);
+  const notificationReadMatch = pathname.match(/^\/api\/auth\/security-notifications\/(\d+)\/read$/);
   if (notificationReadMatch && method === 'POST') {
     requireAuth(user);
     const notificationId = Number(notificationReadMatch[1]);
