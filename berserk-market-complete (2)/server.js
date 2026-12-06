@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
+const { generateRegistrationOptions, verifyRegistrationResponse, generateAuthenticationOptions, verifyAuthenticationResponse } = require('@simplewebauthn/server');
 
 // Tiny .env reader (no extra runtime dependencies required).
 const ENV_PATH = path.join(__dirname, '.env');
@@ -21,6 +22,8 @@ if (fs.existsSync(ENV_PATH)) {
 }
 
 const PORT = Number(process.env.PORT || 3000);
+const WEBAUTHN_RP_ID = String(process.env.WEBAUTHN_RP_ID || 'localhost').trim().toLowerCase();
+const WEBAUTHN_ORIGIN = String(process.env.WEBAUTHN_ORIGIN || `http://localhost:${PORT}`).trim().replace(/\/$/, '');
 const HOST = process.env.HOST || '127.0.0.1';
 const OWNER_EMAIL = String(process.env.OWNER_EMAIL || '').trim().toLowerCase();
 const OWNER_PASSWORD = String(process.env.OWNER_PASSWORD || '');
@@ -167,6 +170,30 @@ db.exec(`
     created_at INTEGER NOT NULL
   );
   CREATE INDEX IF NOT EXISTS idx_security_events_user_created ON security_events(user_id, created_at DESC);
+  CREATE TABLE IF NOT EXISTS passkeys (
+    credential_id TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    public_key BLOB NOT NULL,
+    counter INTEGER NOT NULL DEFAULT 0,
+    transports TEXT NOT NULL DEFAULT '[]',
+    device_type TEXT NOT NULL DEFAULT 'singleDevice',
+    backed_up INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    last_used_at INTEGER
+  );
+  CREATE INDEX IF NOT EXISTS idx_passkeys_user ON passkeys(user_id);
+  CREATE TABLE IF NOT EXISTS webauthn_challenges (
+    request_id TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    session_id TEXT NOT NULL,
+    purpose TEXT NOT NULL,
+    challenge TEXT NOT NULL,
+    method TEXT NOT NULL DEFAULT '',
+    path TEXT NOT NULL DEFAULT '',
+    expires_at INTEGER NOT NULL,
+    created_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_webauthn_challenges_expiry ON webauthn_challenges(expires_at);
 `);
 db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_backup_email_unique ON users(LOWER(backup_email)) WHERE backup_email IS NOT NULL AND backup_email <> ''");
 
@@ -456,7 +483,8 @@ function publicUser(user) {
     accountId: `BM-${String(user.id).padStart(8, '0')}`,
     email: user.email,
     role: user.role,
-    isAdmin: user.role === 'admin'
+    isAdmin: user.role === 'admin',
+    isRootSession: Boolean(user.root_session_id && user.session_id && user.root_session_id === user.session_id)
   } : null;
 }
 function sessionDetails(req) {
@@ -724,9 +752,133 @@ async function routeApi(req, res, url) {
     if (req.headers.origin !== expectedOrigin) return sendJson(res, 403, { error: 'Запрос с другого источника запрещён' });
   }
 
+  // A copied root-session cookie is not enough: every mutating request from the owner's
+  // root session must carry a fresh, path-bound WebAuthn assertion from its registered authenticator.
+  const ownerRootSession = Boolean(user && Number(user.id) === OWNER_USER_ID && user.root_session_id && user.session_id === user.root_session_id);
+  const mutatingMethod = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method);
+  const passkeyBootstrapPaths = new Set(['/api/auth/logout', '/api/auth/passkeys/register-options', '/api/auth/passkeys/register-verify']);
+  if (ownerRootSession && mutatingMethod && !passkeyBootstrapPaths.has(pathname)) {
+    const passkeyCount = Number(db.prepare('SELECT COUNT(*) AS count FROM passkeys WHERE user_id=?').get(user.id).count);
+    if (!passkeyCount) return sendJson(res, 428, { error: 'Для корневой сессии сначала зарегистрируйте ключ доступа Windows Hello или FIDO2 в разделе безопасности аккаунта.' });
+    let proof;
+    try { proof = JSON.parse(String(req.headers['x-bm-passkey-proof'] || '')); } catch { proof = null; }
+    if (!proof || typeof proof.requestId !== 'string' || !proof.response) {
+      return sendJson(res, 428, { error: 'Для этого действия требуется подтверждение Windows Hello или FIDO2.' });
+    }
+    const pending = db.prepare("SELECT request_id,user_id,session_id,purpose,challenge,method,path,expires_at FROM webauthn_challenges WHERE request_id=? AND user_id=? AND session_id=? AND purpose='root-proof'").get(proof.requestId, user.id, user.session_id);
+    if (!pending || Number(pending.expires_at) <= Date.now() || pending.method !== method || pending.path !== pathname) {
+      if (pending) db.prepare('DELETE FROM webauthn_challenges WHERE request_id=?').run(proof.requestId);
+      return sendJson(res, 401, { error: 'Подтверждение устройства истекло или не соответствует действию. Повторите попытку.' });
+    }
+    const passkey = db.prepare('SELECT credential_id,public_key,counter,transports FROM passkeys WHERE user_id=? AND credential_id=?').get(user.id, String(proof.response.id || ''));
+    if (!passkey) return sendJson(res, 401, { error: 'Ключ доступа не зарегистрирован для этого аккаунта.' });
+    try {
+      const verification = await verifyAuthenticationResponse({
+        response: proof.response,
+        expectedChallenge: pending.challenge,
+        expectedOrigin: WEBAUTHN_ORIGIN,
+        expectedRPID: WEBAUTHN_RP_ID,
+        requireUserVerification: true,
+        credential: { id: passkey.credential_id, publicKey: new Uint8Array(passkey.public_key), counter: Number(passkey.counter), transports: JSON.parse(passkey.transports || '[]') }
+      });
+      if (!verification.verified) throw new Error('Passkey assertion was not verified');
+      const now = Date.now();
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const consumed = db.prepare('DELETE FROM webauthn_challenges WHERE request_id=? AND expires_at>?').run(pending.request_id, now);
+        if (!consumed.changes) throw new Error('WebAuthn challenge already used');
+        db.prepare('UPDATE passkeys SET counter=?,last_used_at=? WHERE credential_id=? AND user_id=?')
+          .run(verification.authenticationInfo.newCounter, now, passkey.credential_id, user.id);
+        db.exec('COMMIT');
+      } catch (error) { db.exec('ROLLBACK'); throw error; }
+      logSecurityEvent(req, user.id, 'root_action_passkey_verified', { method, path: pathname, credentialId: passkey.credential_id.slice(0, 18) });
+    } catch (error) {
+      db.prepare('DELETE FROM webauthn_challenges WHERE request_id=?').run(pending.request_id);
+      logSecurityEvent(req, user.id, 'root_action_passkey_failed', { method, path: pathname });
+      return sendJson(res, 401, { error: 'Не удалось подтвердить ключ доступа. Повторите попытку.' });
+    }
+  }
+
   if (pathname === '/api/health' && method === 'GET') return sendJson(res, 200, { ok: true, database: 'sqlite' });
 
   if (pathname === '/api/auth/me' && method === 'GET') return sendJson(res, 200, { user: publicUser(user) });
+
+  if (pathname === '/api/auth/passkeys/status' && method === 'GET') {
+    requireAuth(user);
+    const row = db.prepare('SELECT totp_enabled FROM users WHERE id=?').get(user.id);
+    const passkeys = db.prepare('SELECT credential_id,created_at,last_used_at,device_type,backed_up FROM passkeys WHERE user_id=? ORDER BY created_at ASC').all(user.id);
+    return sendJson(res, 200, { enabled: passkeys.length > 0, count: passkeys.length, totpEnabled: Number(row?.totp_enabled || 0) === 1, passkeys: passkeys.map((item, index) => ({ id: item.credential_id.slice(0, 16), label: `Ключ доступа ${index + 1}`, createdAt: item.created_at, lastUsedAt: item.last_used_at, deviceType: item.device_type, backedUp: Boolean(item.backed_up) })), rootSession: Number(user.id) === OWNER_USER_ID && user.root_session_id === user.session_id });
+  }
+
+  if (pathname === '/api/auth/passkeys/register-options' && method === 'POST') {
+    requireAuth(user); requireAdmin(user);
+    checkRateLimit(req, 'passkey-register', 5);
+    const body = await readBody(req, 12_000);
+    const account = db.prepare('SELECT email,password_hash,totp_enabled FROM users WHERE id=?').get(user.id);
+    if (!account || !verifyPassword(String(body.password || ''), account.password_hash)) return sendJson(res, 401, { error: 'Введите правильный текущий пароль.' });
+    if (Number(account.totp_enabled) === 1 && !consumeTotpOrRecoveryCode(user.id, body.totpCode)) return sendJson(res, 401, { error: 'Введите действующий код 2FA или резервный код.' });
+    const existing = db.prepare('SELECT credential_id,transports FROM passkeys WHERE user_id=?').all(user.id);
+    const options = await generateRegistrationOptions({
+      rpName: 'Berserk Market', rpID: WEBAUTHN_RP_ID,
+      userID: Buffer.from(String(user.id)), userName: account.email, userDisplayName: account.email,
+      attestationType: 'none',
+      excludeCredentials: existing.map(item => ({ id: item.credential_id, transports: JSON.parse(item.transports || '[]') })),
+      authenticatorSelection: { residentKey: 'required', userVerification: 'required' },
+      supportedAlgorithmIDs: [-7, -257]
+    });
+    const requestId = crypto.randomUUID();
+    const now = Date.now();
+    db.prepare('DELETE FROM webauthn_challenges WHERE expires_at<=?').run(now);
+    db.prepare('INSERT INTO webauthn_challenges(request_id,user_id,session_id,purpose,challenge,expires_at,created_at) VALUES(?,?,?,?,?,?,?)')
+      .run(requestId, user.id, user.session_id, 'register', options.challenge, now + 5 * 60_000, now);
+    return sendJson(res, 200, { requestId, options });
+  }
+
+  if (pathname === '/api/auth/passkeys/register-verify' && method === 'POST') {
+    requireAuth(user); requireAdmin(user);
+    const body = await readBody(req, 32_000);
+    const pending = db.prepare("SELECT * FROM webauthn_challenges WHERE request_id=? AND user_id=? AND session_id=? AND purpose='register'").get(String(body.requestId || ''), user.id, user.session_id);
+    if (!pending || Number(pending.expires_at) <= Date.now()) return sendJson(res, 401, { error: 'Запрос регистрации ключа истёк. Начните заново.' });
+    let verification;
+    try {
+      verification = await verifyRegistrationResponse({ response: body.response, expectedChallenge: pending.challenge, expectedOrigin: WEBAUTHN_ORIGIN, expectedRPID: WEBAUTHN_RP_ID, requireUserVerification: true, supportedAlgorithmIDs: [-7, -257] });
+    } catch (error) {
+      db.prepare('DELETE FROM webauthn_challenges WHERE request_id=?').run(pending.request_id);
+      return sendJson(res, 400, { error: 'Не удалось проверить регистрацию ключа доступа.' });
+    }
+    if (!verification.verified || !verification.registrationInfo) return sendJson(res, 400, { error: 'Регистрация ключа не подтверждена.' });
+    const info = verification.registrationInfo;
+    const credential = info.credential;
+    try {
+      db.exec('BEGIN IMMEDIATE');
+      db.prepare('INSERT INTO passkeys(credential_id,user_id,public_key,counter,transports,device_type,backed_up,created_at) VALUES(?,?,?,?,?,?,?,?)')
+        .run(credential.id, user.id, Buffer.from(credential.publicKey), Number(credential.counter || 0), JSON.stringify(credential.transports || []), info.credentialDeviceType || 'singleDevice', info.credentialBackedUp ? 1 : 0, Date.now());
+      db.prepare('DELETE FROM webauthn_challenges WHERE request_id=?').run(pending.request_id);
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      if (String(error.message).includes('UNIQUE')) return sendJson(res, 409, { error: 'Этот ключ доступа уже зарегистрирован.' });
+      throw error;
+    }
+    logSecurityEvent(req, user.id, 'passkey_registered', { deviceType: info.credentialDeviceType || 'singleDevice', backedUp: Boolean(info.credentialBackedUp) });
+    return sendJson(res, 201, { ok: true });
+  }
+
+  if (pathname === '/api/auth/root-proof/options' && method === 'GET') {
+    requireAuth(user); requireAdmin(user);
+    if (!user.root_session_id || user.root_session_id !== user.session_id) return sendJson(res, 403, { error: 'Подтверждение корневой сессии недоступно для этого устройства.' });
+    const targetMethod = String(url.searchParams.get('method') || '').toUpperCase();
+    const targetPath = String(url.searchParams.get('path') || '');
+    if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(targetMethod) || !targetPath.startsWith('/api/') || targetPath.startsWith('/api/auth/')) return sendJson(res, 400, { error: 'Некорректное защищённое действие.' });
+    const passkeys = db.prepare('SELECT credential_id,transports FROM passkeys WHERE user_id=?').all(user.id);
+    if (!passkeys.length) return sendJson(res, 428, { error: 'Сначала зарегистрируйте ключ доступа Windows Hello или FIDO2.' });
+    const options = await generateAuthenticationOptions({ rpID: WEBAUTHN_RP_ID, allowCredentials: passkeys.map(item => ({ id: item.credential_id, transports: JSON.parse(item.transports || '[]') })), userVerification: 'required' });
+    const requestId = crypto.randomUUID(); const now = Date.now();
+    db.prepare('DELETE FROM webauthn_challenges WHERE expires_at<=?').run(now);
+    db.prepare('INSERT INTO webauthn_challenges(request_id,user_id,session_id,purpose,challenge,method,path,expires_at,created_at) VALUES(?,?,?,?,?,?,?,?,?)')
+      .run(requestId, user.id, user.session_id, 'root-proof', options.challenge, targetMethod, targetPath, now + 90_000, now);
+    return sendJson(res, 200, { requestId, options });
+  }
 
     // BERSERK_SESSION_RENEWAL_V1: extend the same active session without resetting its security age.
   if (pathname === '/api/auth/session-renewal' && method === 'GET') {
@@ -965,7 +1117,8 @@ async function routeApi(req, res, url) {
       db.prepare('INSERT INTO sessions(id,token_hash,user_id,expires_at,created_at,device_name,user_agent,ip_address,last_seen_at) VALUES(?,?,?,?,?,?,?,?,?)')
         .run(details.id, tokenHash, Number(result.lastInsertRowid), expiresAt, Date.now(), details.deviceName, details.userAgent, details.ipAddress, Date.now());
       db.prepare('UPDATE users SET root_session_id=? WHERE id=? AND root_session_id IS NULL').run(details.id, Number(result.lastInsertRowid));
-      const created = db.prepare('SELECT id,email,role FROM users WHERE id=?').get(Number(result.lastInsertRowid));
+      const created = db.prepare('SELECT id,email,role,root_session_id FROM users WHERE id=?').get(Number(result.lastInsertRowid));
+      created.session_id = details.id;
       linkGuestOrdersToUser(req, created.id);
       logSecurityEvent(req, created.id, 'account_registered');
       return sendJson(res, 201, { user: publicUser(created) }, { 'Set-Cookie': sessionCookie(token, SESSION_DAYS * 86400) });
@@ -999,7 +1152,7 @@ async function routeApi(req, res, url) {
       .run(details.id, tokenHash, row.id, expiresAt, Date.now(), details.deviceName, details.userAgent, details.ipAddress, Date.now());
     linkGuestOrdersToUser(req, row.id);
     logSecurityEvent(req, row.id, 'login_succeeded');
-    return sendJson(res, 200, { user: publicUser({ ...row, role }) }, { 'Set-Cookie': sessionCookie(token, SESSION_DAYS * 86400) });
+    return sendJson(res, 200, { user: publicUser({ ...row, role, session_id: details.id }) }, { 'Set-Cookie': sessionCookie(token, SESSION_DAYS * 86400) });
   }
   if (pathname === '/api/auth/login/2fa' && method === 'POST') {
     checkRateLimit(req, 'login-2fa', 12);
@@ -1015,7 +1168,7 @@ async function routeApi(req, res, url) {
     const attemptUpdate = db.prepare('UPDATE auth_challenges SET attempts=attempts+1 WHERE token_hash=? AND attempts<5 AND expires_at>?')
       .run(challengeHash, Date.now());
     if (!attemptUpdate.changes) return sendJson(res, 429, { error: 'Слишком много попыток. Войдите заново.' });
-    const account = db.prepare('SELECT id,email,role,login_locked,totp_enabled FROM users WHERE id=?').get(challenge.user_id);
+    const account = db.prepare('SELECT id,email,role,login_locked,totp_enabled,root_session_id FROM users WHERE id=?').get(challenge.user_id);
     if (!account || Number(account.totp_enabled) !== 1) {
       db.prepare('DELETE FROM auth_challenges WHERE token_hash=?').run(challengeHash);
       return sendJson(res, 401, { error: 'Подтверждение 2FA больше недоступно. Войдите заново.' });
@@ -1039,7 +1192,7 @@ async function routeApi(req, res, url) {
       .run(details.id, hashToken(token), account.id, expiresAt, Date.now(), details.deviceName, details.userAgent, details.ipAddress, Date.now());
     linkGuestOrdersToUser(req, account.id);
     logSecurityEvent(req, account.id, 'login_succeeded_2fa');
-    return sendJson(res, 200, { user: publicUser({ ...account, role }) }, { 'Set-Cookie': sessionCookie(token, SESSION_DAYS * 86400) });
+    return sendJson(res, 200, { user: publicUser({ ...account, role, session_id: details.id }) }, { 'Set-Cookie': sessionCookie(token, SESSION_DAYS * 86400) });
   }
   if (pathname === '/api/auth/logout' && method === 'POST') {
     const token = cookieValue(req, 'bm_session');
