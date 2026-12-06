@@ -1987,7 +1987,7 @@ async function routeApi(req, res, url) {
     })) });
   }
 
-  const adminUserMatch = pathname.match(/^\\/api\\/admin\\/users\\/(\\d+)$/);
+  const adminUserMatch = pathname.match(/^\/api\/admin\/users\/(\d+)$/);
   if (adminUserMatch && method === 'PATCH') {
     requireAdmin(user);
     checkRateLimit(req, 'admin-user-update', 20, 60_000);
