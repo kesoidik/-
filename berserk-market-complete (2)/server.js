@@ -1139,6 +1139,58 @@ async function routeApi(req, res, url) {
     return sendJson(res, 200, { ok: true, loginLocked: body.enabled });
   }
 // BERSERK_SESSION_MANAGEMENT_V1: authenticated device/session management.
+  // BERSERK_PASSWORD_CHANGE_V1: verify current credentials before changing the password.
+  if (pathname === '/api/auth/password' && method === 'POST') {
+    requireAuth(user);
+    checkRateLimit(req, 'password-change', 5);
+    const body = await readBody(req, 16_000);
+    const currentPassword = String(body.currentPassword || '');
+    const newPassword = String(body.newPassword || '');
+    if (newPassword.length < 12 || newPassword.length > 200) {
+      return sendJson(res, 400, { error: 'Новый пароль должен содержать от 12 до 200 символов.' });
+    }
+    if (newPassword === currentPassword) return sendJson(res, 400, { error: 'Новый пароль должен отличаться от текущего.' });
+    if (typeof body.revokeOtherSessions !== 'boolean') return sendJson(res, 400, { error: 'Укажите, нужно ли завершить остальные сессии.' });
+    const account = db.prepare('SELECT password_hash,totp_enabled,root_session_id FROM users WHERE id=?').get(user.id);
+    if (!account || !verifyPassword(currentPassword, account.password_hash)) {
+      logSecurityEvent(req, user.id, 'password_change_failed', { reason: 'current_password' });
+      return sendJson(res, 401, { error: 'Неверный текущий пароль.' });
+    }
+    if (Number(account.totp_enabled) === 1 && !consumeTotpOrRecoveryCode(user.id, body.totpCode)) {
+      logSecurityEvent(req, user.id, 'password_change_failed', { reason: 'two_factor' });
+      return sendJson(res, 401, { error: 'Для смены пароля требуется действующий код 2FA или резервный код.' });
+    }
+    const now = Date.now();
+    const nextHash = hashPassword(newPassword);
+    db.exec('BEGIN IMMEDIATE');
+    let revoked = 0;
+    try {
+      const updated = db.prepare('UPDATE users SET password_hash=?,password_changed_at=? WHERE id=? AND password_hash=?')
+        .run(nextHash, now, user.id, account.password_hash);
+      if (!updated.changes) throw new Error('PASSWORD_CHANGED_CONCURRENTLY');
+      if (body.revokeOtherSessions) {
+        db.prepare('UPDATE users SET root_session_id=NULL WHERE id=?').run(user.id);
+        const result = db.prepare('UPDATE sessions SET revoked_at=? WHERE user_id=? AND id<>? AND revoked_at IS NULL AND expires_at>?')
+          .run(now, user.id, user.session_id, now);
+        revoked = result.changes;
+        assignRootSessionIfMissing(user.id);
+      }
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      if (error.message === 'PASSWORD_CHANGED_CONCURRENTLY') return sendJson(res, 409, { error: 'Пароль уже изменился в другой сессии. Обновите страницу и повторите попытку.' });
+      throw error;
+    }
+    logSecurityEvent(req, user.id, 'password_changed', { otherSessionsRevoked: body.revokeOtherSessions, revokedSessionCount: revoked });
+    createSecurityNotification(user.id, 'password_changed', 'Пароль аккаунта изменён',
+      body.revokeOtherSessions
+        ? 'Пароль изменён. Остальные активные сессии завершены; текущая сессия сохранена.'
+        : 'Пароль изменён. Остальные активные сессии не затронуты.',
+      { otherSessionsRevoked: body.revokeOtherSessions, revokedSessionCount: revoked });
+    const root = db.prepare('SELECT root_session_id FROM users WHERE id=?').get(user.id);
+    return sendJson(res, 200, { ok: true, revokedSessions: revoked, isRootSession: Boolean(root?.root_session_id && root.root_session_id === user.session_id) });
+  }
+
   if (pathname === '/api/auth/security-notifications' && method === 'GET') {
     requireAuth(user);
     const notifications = db.prepare('SELECT id,notification_type,title,message,details,read_at,created_at FROM security_notifications WHERE user_id=? ORDER BY created_at DESC LIMIT 30')
