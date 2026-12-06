@@ -566,10 +566,6 @@ async function requireSessionAge(req, user, minimumAgeMs, message) {
   const isRootSession = Boolean(user.root_session_id && user.session_id === user.root_session_id);
   const rootClientMatches = Boolean(user.root_client_hash && user.client_hash && user.client_hash === user.root_client_hash);
 
-  if (isRootSession && !user.root_client_hash) {
-    throw Object.assign(new Error('Для корневой сессии сначала зарегистрируйте ключ этого устройства в разделе «Безопасность аккаунта». Пока ключ не настроен, привилегии корневой сессии отключены.'), { status: 403, rootWebAuthnSetupRequired: true });
-  }
-
   if (isRootSession && rootClientMatches) {
     const credential = db.prepare('SELECT credential_id, transports_json, device_type, backed_up FROM root_webauthn_credentials WHERE user_id=? AND root_session_id=?')
       .get(user.id, user.root_session_id);
@@ -897,6 +893,7 @@ async function routeApi(req, res, url) {
       : null;
     return sendJson(res, 200, {
       isRootSession: Boolean(user.root_session_id && user.session_id === user.root_session_id),
+      rootClientKnown: Boolean(user.root_client_hash),
       currentBrowserIsRoot: Boolean(user.root_client_hash && user.client_hash === user.root_client_hash),
       registered: Boolean(credential && credential.device_type === 'singleDevice' && Number(credential.backed_up) === 0),
       createdAt: credential?.created_at || null,
@@ -931,7 +928,7 @@ async function routeApi(req, res, url) {
       userDisplayName: 'BM-' + String(user.id).padStart(8, '0'),
       attestationType: 'none',
       authenticatorSelection: {
-        residentKey: 'required',
+        residentKey: 'discouraged',
         userVerification: 'required'
       },
       preferredAuthenticatorType: 'localDevice',
