@@ -1647,6 +1647,7 @@ async function routeApi(req, res, url) {
       lastSeenAt: row.last_seen_at,
       expiresAt: row.expires_at,
       current: row.id === user.session_id,
+      root: Boolean(user.root_session_id && row.id === user.root_session_id),
       clients: clientsBySession.get(row.id) || []
     }));
     return sendJson(res, 200, { currentSessionId: user.session_id, sessions });
