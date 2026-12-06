@@ -693,6 +693,7 @@ function setupAccount() {
   document.getElementById('securityRefreshBtn')?.addEventListener('click', loadSecuritySessions);
   document.getElementById('securityEventsRefreshBtn')?.addEventListener('click', loadSecurityEvents);
   document.getElementById('securityNotificationsReadBtn')?.addEventListener('click', markSecurityNotificationsRead);
+  document.getElementById('securityNotificationsList')?.addEventListener('click', handleSecurityNotificationClick);
   document.getElementById('securityRevokeOthersBtn')?.addEventListener('click', revokeOtherSecuritySessions);
   document.getElementById('securitySessionsList')?.addEventListener('click', handleSecuritySessionListClick);
   document.getElementById('accountLoginLockBtn')?.addEventListener('click', toggleAccountLoginLock);
@@ -1381,13 +1382,32 @@ async function loadSecurityNotifications() {
       const message = escapeHtml(item.message || '');
       const context = reasons.length ? '<div style="font-size:.76rem;color:var(--text-muted);margin-top:5px;">Причина: ' + escapeHtml(reasons.join(', ')) + '</div>' : '';
       const state = item.readAt ? '' : '<span style="font-size:.7rem;color:#f5d9a0;margin-left:8px;">НОВОЕ</span>';
-      return '<article style="padding:11px 12px;border:1px solid var(--border, rgba(255,255,255,.1));border-radius:9px;' + (item.readAt ? 'opacity:.72;' : '') + '"><strong>' + title + state + '</strong><div style="font-size:.82rem;margin-top:5px;">' + message + '</div>' + context + '<div style="font-size:.74rem;color:var(--text-muted);margin-top:6px;">' + date + '</div></article>';
+      const notificationId = Number(item.id);
+      const markButton = !item.readAt && Number.isSafeInteger(notificationId) && notificationId > 0
+        ? '<button type="button" class="btn btn-outline" data-security-notification-read="' + notificationId + '" style="margin-top:8px;padding:5px 9px;font-size:.76rem;">Прочитано</button>'
+        : '';
+      return '<article style="padding:11px 12px;border:1px solid var(--border, rgba(255,255,255,.1));border-radius:9px;' + (item.readAt ? 'opacity:.72;' : '') + '"><strong>' + title + state + '</strong><div style="font-size:.82rem;margin-top:5px;">' + message + '</div>' + context + '<div style="font-size:.74rem;color:var(--text-muted);margin-top:6px;">' + date + '</div>' + markButton + '</article>';
     }).join('') : '<p class="empty-state">Предупреждений безопасности пока нет.</p>';
   } catch (error) {
     if (status) status.textContent = error.message || 'Не удалось загрузить предупреждения.';
     list.innerHTML = '<p class="empty-state">Не удалось загрузить предупреждения безопасности.</p>';
   }
 }
+async function handleSecurityNotificationClick(event) {
+  const button = event.target.closest('button[data-security-notification-read]');
+  if (!button) return;
+  const notificationId = button.getAttribute('data-security-notification-read') || '';
+  if (!/^\\d+$/.test(notificationId)) return;
+  button.disabled = true;
+  try {
+    await apiRequest('/api/auth/security-notifications/' + notificationId + '/read', { method: 'POST' });
+    await loadSecurityNotifications();
+  } catch (error) {
+    button.disabled = false;
+    showToast(error.message || 'Не удалось отметить предупреждение прочитанным.', 'error');
+  }
+}
+
 async function markSecurityNotificationsRead() {
   const button = document.getElementById('securityNotificationsReadBtn');
   if (button) button.disabled = true;
