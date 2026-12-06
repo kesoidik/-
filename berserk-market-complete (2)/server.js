@@ -878,7 +878,7 @@ async function routeApi(req, res, url) {
     if (!user.root_session_id || user.root_session_id !== user.session_id) return sendJson(res, 403, { error: 'Подтверждение корневой сессии недоступно для этого устройства.' });
     const targetMethod = String(url.searchParams.get('method') || '').toUpperCase();
     const targetPath = String(url.searchParams.get('path') || '');
-    if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(targetMethod) || !targetPath.startsWith('/api/') || targetPath.startsWith('/api/auth/')) return sendJson(res, 400, { error: 'Некорректное защищённое действие.' });
+    if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(targetMethod) || !targetPath.startsWith('/api/') || targetPath === '/api/auth/root-proof/options' || passkeyBootstrapPaths.has(targetPath)) return sendJson(res, 400, { error: 'Некорректное защищённое действие.' });
     const passkeys = db.prepare('SELECT credential_id,transports FROM passkeys WHERE user_id=?').all(user.id);
     if (!passkeys.length) return sendJson(res, 428, { error: 'Сначала зарегистрируйте ключ доступа Windows Hello или FIDO2.' });
     const options = await generateAuthenticationOptions({ rpID: WEBAUTHN_RP_ID, allowCredentials: passkeys.map(item => ({ id: item.credential_id, transports: JSON.parse(item.transports || '[]') })), userVerification: 'required' });
