@@ -110,6 +110,34 @@
             <p id="accountProfileStatus" role="status" aria-live="polite" style="color:var(--text-muted);font-size:.78rem;margin:8px 0;">Профиль загружается…</p>
             <button type="button" id="accountProfileSaveBtn" class="btn btn-outline">Сохранить профиль</button>
           </section>
+          <section id="accountEmailSettingsBox" style="margin-top:20px;padding:14px;border:1px solid var(--border);border-radius:10px;background:rgba(255,255,255,.035);">
+            <strong>Электронная почта</strong>
+            <p style="color:var(--text-muted);font-size:.8rem;margin:5px 0 12px;">Новый адрес станет активным только после перехода по ссылке из письма. До подтверждения текущий адрес останется основным.</p>
+            <div style="display:grid;gap:8px;">
+              <div><span style="color:var(--text-muted);font-size:.8rem;">Текущий основной email</span><div id="accountPrimaryEmailCurrent" style="overflow-wrap:anywhere;">Загрузка…</div></div>
+              <div>
+                <label for="accountPrimaryEmailNew" style="display:block;margin-bottom:5px;">Новый основной email</label>
+                <input id="accountPrimaryEmailNew" type="email" maxlength="254" autocomplete="email" placeholder="new@example.com" style="width:100%;padding:9px 11px;background:rgba(255,255,255,.06);border:1px solid var(--border);border-radius:8px;color:var(--text);">
+                <button type="button" id="accountPrimaryEmailRequestBtn" class="btn btn-outline" style="margin-top:8px;">Запросить смену основного email</button>
+              </div>
+              <div style="padding-top:10px;border-top:1px solid var(--border);">
+                <span style="color:var(--text-muted);font-size:.8rem;">Резервный email</span>
+                <div id="accountBackupEmailCurrent" style="overflow-wrap:anywhere;">Загрузка…</div>
+                <div id="accountBackupEmailState" style="color:var(--text-muted);font-size:.78rem;margin:3px 0 8px;">Загрузка статуса…</div>
+                <label for="accountBackupEmailNew" style="display:block;margin-bottom:5px;">Новый резервный email</label>
+                <input id="accountBackupEmailNew" type="email" maxlength="254" autocomplete="email" placeholder="backup@example.com" style="width:100%;padding:9px 11px;background:rgba(255,255,255,.06);border:1px solid var(--border);border-radius:8px;color:var(--text);">
+                <button type="button" id="accountBackupEmailRequestBtn" class="btn btn-outline" style="margin-top:8px;">Добавить / изменить резервный email</button>
+              </div>
+              <div style="padding-top:10px;border-top:1px solid var(--border);">
+                <label for="accountEmailChangePassword" style="display:block;margin-bottom:5px;">Текущий пароль для подтверждения</label>
+                <input id="accountEmailChangePassword" type="password" maxlength="200" autocomplete="current-password" placeholder="Текущий пароль" style="width:100%;padding:9px 11px;background:rgba(255,255,255,.06);border:1px solid var(--border);border-radius:8px;color:var(--text);">
+                <label for="accountEmailChangeTotp" style="display:block;margin:8px 0 5px;">Код 2FA / резервный код, если включена</label>
+                <input id="accountEmailChangeTotp" type="text" maxlength="64" autocomplete="one-time-code" placeholder="Код 2FA (если включена)" style="width:100%;padding:9px 11px;background:rgba(255,255,255,.06);border:1px solid var(--border);border-radius:8px;color:var(--text);">
+              </div>
+            </div>
+            <p id="accountEmailPending" role="status" aria-live="polite" style="color:var(--text-muted);font-size:.78rem;margin:10px 0;">Нет ожидающих запросов.</p>
+            <p id="accountEmailChangeStatus" role="status" aria-live="polite" style="color:var(--text-muted);font-size:.78rem;margin:8px 0;">Для изменения адреса потребуется настроенная почта сайта.</p>
+          </section>
           <section id="accountPasswordChangeBox" style="margin-top:20px;padding:14px;border:1px solid var(--border);border-radius:10px;background:rgba(255,255,255,.035);">
             <strong>Смена пароля</strong>
             <p style="color:var(--text-muted);font-size:.8rem;margin:5px 0 12px;">Для подтверждения потребуется текущий пароль и, если включена, 2FA. Новый пароль — не менее 12 символов.</p>
