@@ -188,7 +188,7 @@ test('verifies SPL token amount using mint, destination owner and token-balance 
     transaction: {
       signatures: [solanaSignature],
       message: {
-        accountKeys: ['11111111111111111111111111111111', solanaTokenAccount],
+        accountKeys: [solanaOwner, solanaTokenAccount],
         instructions: [
           solanaMemoInstruction,
           { program: 'spl-token', programId: 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA',
