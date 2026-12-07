@@ -1,5 +1,6 @@
 'use strict';
 
+const crypto = require('node:crypto');
 const { Cell } = require('@ton/core');
 
 function tonHashToHex(value) {
@@ -288,7 +289,7 @@ function verifyEvmTransaction(data, deposit) {
 const SOLANA_MEMO_PROGRAM_ID = 'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr';
 const SOLANA_TOKEN_PROGRAM_ID = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
 
-function decodeBase58Utf8(value) {
+function decodeBase58Bytes(value) {
   const alphabet = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
   const raw = String(value || '');
   if (!raw || raw.length > 2000) return null;
@@ -306,7 +307,142 @@ function decodeBase58Utf8(value) {
   bytes.reverse();
   let leadingZeroes = 0;
   while (leadingZeroes < raw.length && raw[leadingZeroes] === '1') leadingZeroes++;
-  return Buffer.concat([Buffer.alloc(leadingZeroes), Buffer.from(bytes)]).toString('utf8');
+  return Buffer.concat([Buffer.alloc(leadingZeroes), Buffer.from(bytes)]);
+}
+
+function encodeBase58Bytes(bytes) {
+  const buffer = Buffer.from(bytes);
+  let number = buffer.length ? BigInt('0x' + buffer.toString('hex')) : 0n;
+  const alphabet = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+  let encoded = '';
+  while (number > 0n) {
+    const remainder = Number(number % 58n);
+    encoded = alphabet[remainder] + encoded;
+    number /= 58n;
+  }
+  for (const byte of buffer) {
+    if (byte !== 0) break;
+    encoded = '1' + encoded;
+  }
+  return encoded || '1';
+}
+
+function decodeBase58Utf8(value) {
+  const bytes = decodeBase58Bytes(value);
+  return bytes ? bytes.toString('utf8') : null;
+}
+
+function tronBase58ToHex(value) {
+  const bytes = decodeBase58Bytes(value);
+  if (!bytes || bytes.length !== 25) return null;
+  const payload = bytes.subarray(0, 21);
+  const checksum = crypto.createHash('sha256').update(
+    crypto.createHash('sha256').update(payload).digest()
+  ).digest().subarray(0, 4);
+  if (!bytes.subarray(21).equals(checksum) || payload[0] !== 0x41) return null;
+  return payload.toString('hex');
+}
+
+function tronHexToBase58(value) {
+  const raw = String(value || '').replace(/^0x/i, '').toLowerCase();
+  if (!/^41[a-f0-9]{40}$/.test(raw)) return null;
+  const payload = Buffer.from(raw, 'hex');
+  const checksum = crypto.createHash('sha256').update(
+    crypto.createHash('sha256').update(payload).digest()
+  ).digest().subarray(0, 4);
+  return encodeBase58Bytes(Buffer.concat([payload, checksum]));
+}
+
+function tronAddressHex(value) {
+  const raw = String(value || '').trim();
+  if (/^41[a-f0-9]{40}$/i.test(raw)) return raw.toLowerCase();
+  return tronBase58ToHex(raw);
+}
+
+function verifyTronTransaction(transaction, info, latestBlock, deposit) {
+  if (deposit?.network !== 'TRX') return { verified: false, reason: 'unsupported_network' };
+  const submittedHash = String(deposit?.tx_hash || '').replace(/^0x/i, '').toLowerCase();
+  if (!/^[a-f0-9]{64}$/.test(submittedHash)
+      || String(transaction?.txID || '').toLowerCase() !== submittedHash
+      || (info?.id && String(info.id).toLowerCase() !== submittedHash)) {
+    return { verified: false, reason: 'transaction_hash_mismatch' };
+  }
+  const results = Array.isArray(transaction?.ret) ? transaction.ret : [];
+  if (!results.length || results.some(item => item?.contractRet !== 'SUCCESS')) {
+    return { verified: false, reason: 'transaction_failed' };
+  }
+  const blockNumber = Number(info?.blockNumber);
+  const currentBlock = Number(latestBlock);
+  const blockTime = Number(info?.blockTimeStamp);
+  const minTime = Number(deposit?.created_at) - 60000;
+  if (!Number.isSafeInteger(blockNumber) || !Number.isSafeInteger(currentBlock)
+      || !Number.isFinite(blockTime) || !Number.isFinite(minTime) || blockTime < minTime) {
+    return { verified: false, reason: 'block_data_invalid' };
+  }
+  const confirmations = currentBlock - blockNumber + 1;
+  if (confirmations < 19) return { verified: false, reason: 'not_enough_confirmations', confirmations };
+
+  const contracts = Array.isArray(transaction?.raw_data?.contract) ? transaction.raw_data.contract : [];
+  if (deposit.asset === 'TRX') {
+    const expectedRecipient = tronAddressHex(deposit.wallet_address);
+    if (!expectedRecipient) return { verified: false, reason: 'recipient_invalid' };
+    let expectedAmount;
+    try {
+      expectedAmount = decimalToAtomic(deposit.payment_amount || deposit.amount, 6);
+    } catch {
+      return { verified: false, reason: 'amount_invalid' };
+    }
+    const matched = contracts.some(contract => {
+      if (contract?.type !== 'TransferContract') return false;
+      const value = contract.parameter?.value || {};
+      try {
+        return tronAddressHex(value.to_address) === expectedRecipient
+          && BigInt(String(value.amount)) === expectedAmount;
+      } catch {
+        return false;
+      }
+    });
+    return matched
+      ? { verified: true, amountAtomic: expectedAmount.toString(), asset: 'TRX', confirmations }
+      : { verified: false, reason: 'native_transfer_mismatch' };
+  }
+
+  if (!['USDT','USDC'].includes(deposit.asset)) return { verified: false, reason: 'unsupported_asset' };
+  const expectedContract = tronAddressHex(deposit.token_address);
+  const expectedRecipient = tronAddressHex(deposit.wallet_address);
+  const decimals = Number(deposit.asset_decimals);
+  if (!expectedContract || !expectedRecipient || !Number.isInteger(decimals) || decimals < 0 || decimals > 18) {
+    return { verified: false, reason: 'token_configuration_invalid' };
+  }
+  let expectedAmount;
+  try {
+    expectedAmount = decimalToAtomic(deposit.payment_amount || deposit.amount, decimals);
+  } catch {
+    return { verified: false, reason: 'amount_invalid' };
+  }
+  if (info?.receipt?.result !== 'SUCCESS') return { verified: false, reason: 'contract_execution_failed' };
+
+  const trigger = contracts.find(contract => contract?.type === 'TriggerSmartContract'
+    && tronAddressHex(contract.parameter?.value?.contract_address) === expectedContract
+    && /^(?:a9059cbb|23b872dd)/i.test(String(contract.parameter?.value?.data || '')));
+  if (!trigger) return { verified: false, reason: 'trc20_contract_call_mismatch' };
+
+  const transferTopic = 'ddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
+  const recipientTopic = expectedRecipient.slice(2);
+  const logs = Array.isArray(info?.log) ? info.log : [];
+  const matched = logs.some(log => {
+    const topics = Array.isArray(log?.topics) ? log.topics : [];
+    const contractAddress = tronAddressHex(log?.address);
+    const topic0 = String(topics[0] || '').replace(/^0x/i, '').toLowerCase();
+    const topic2 = String(topics[2] || '').replace(/^0x/i, '').toLowerCase();
+    const data = String(log?.data || '').replace(/^0x/i, '');
+    if (contractAddress !== expectedContract || topic0 !== transferTopic
+        || topic2.slice(-40) !== recipientTopic) return false;
+    try { return BigInt('0x' + data) === expectedAmount; } catch { return false; }
+  });
+  return matched
+    ? { verified: true, amountAtomic: expectedAmount.toString(), asset: deposit.asset, confirmations }
+    : { verified: false, reason: 'trc20_transfer_mismatch' };
 }
 
 function solanaMemoMatches(instructions, expectedMemo) {
@@ -532,4 +668,4 @@ function verifyNativeGramTrace(trace, deposit, canonicalizeAddress) {
   return { verified: false, reason: 'matching_successful_transfer_not_found' };
 }
 
-module.exports = { tonHashToHex, decodeTonTextComment, decodeJettonTransferNotification, decodeTonStackAddress, traceHasMessagePath, verifyJettonNotificationTrace, verifySolanaTransaction, verifyEvmTransaction, decodeBase58Utf8, successfulOrdinaryTransaction, decimalToAtomic, verifyNativeGramTrace };
+module.exports = { tonHashToHex, decodeTonTextComment, decodeJettonTransferNotification, decodeTonStackAddress, traceHasMessagePath, verifyJettonNotificationTrace, verifySolanaTransaction, verifyEvmTransaction, verifyTronTransaction, tronBase58ToHex, tronHexToBase58, decodeBase58Utf8, successfulOrdinaryTransaction, decimalToAtomic, verifyNativeGramTrace };
