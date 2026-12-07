@@ -346,6 +346,20 @@
             </div>
           </section>
 
+          <section class="admin-settings glass" id="adminDepositsPanel" style="margin:20px 0;padding:18px 20px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+              <div><h3 style="margin:0 0 6px;">История пополнений</h3>
+                <p style="color:var(--text-muted);font-size:.88rem;margin:0;">Все заявки пользователей: ID аккаунта, актив, сеть, сумма и статус.</p></div>
+              <button type="button" class="btn btn-outline" id="refreshAdminDepositsBtn">Обновить историю</button>
+            </div>
+            <div id="adminDepositsStatus" role="status" style="margin-top:12px;color:var(--text-muted);font-size:.9rem;">История ещё не загружена.</div>
+            <div class="admin-table-wrap" style="margin-top:12px;">
+              <table class="admin-table"><thead><tr><th>Дата</th><th>ID пользователя / Email</th><th>Актив</th><th>Сеть</th><th>Сумма к оплате</th><th>Статус</th><th>Хэш транзакции</th></tr></thead>
+              <tbody id="adminDepositsTableBody"><tr><td colspan="7">Нажмите «Обновить историю».</td></tr></tbody></table>
+            </div>
+            <button type="button" class="btn btn-outline" id="adminDepositsMoreBtn" style="display:none;margin-top:12px;">Загрузить ещё</button>
+          </section>
+
           <section class="admin-settings glass" id="adminAuditPanel" style="margin:20px 0;padding:18px 20px;">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
               <div><h3 style="margin:0 0 6px;">Журнал действий администратора</h3>
