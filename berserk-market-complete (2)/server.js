@@ -1172,7 +1172,7 @@ async function routeApi(req, res, url) {
     return sendJson(res, 201, { deposit: { id, network, asset, address: wallet.address, amount, memo, status: 'awaiting_payment', createdAt },
       verification: 'Транзакция не проверена. Баланс не пополнен.' });
   }
-  const depositTxMatch = pathname.match(/^\/api\/deposits\/([A-Za-z0-9-]+)\/transaction$/);
+  const depositTxMatch = pathname.match(new RegExp('^/api/deposits/([A-Za-z0-9-]+)/transaction$'));
   if (depositTxMatch && method === 'POST') {
     requireAuth(user);
     checkRateLimit(req, 'deposit-submit-tx', 6, 60_000);
