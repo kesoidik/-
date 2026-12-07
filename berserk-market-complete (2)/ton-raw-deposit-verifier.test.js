@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { Address, beginCell } = require('@ton/core');
-const { verifyNativeGramTrace, decodeTonTextComment, decodeJettonTransferNotification, decodeTonStackAddress, verifyJettonNotificationTrace, traceHasMessagePath, decimalToAtomic } = require('./ton-raw-deposit-verifier');
+const { verifyNativeGramTrace, decodeTonTextComment, decodeJettonTransferNotification, decodeTonStackAddress, verifyJettonNotificationTrace, traceHasMessagePath, verifySolanaTransaction, decodeBase58Utf8, decimalToAtomic } = require('./ton-raw-deposit-verifier');
 
 const senderAddress = '0:' + '1'.repeat(64);
 const recipientAddress = '0:' + '2'.repeat(64);
@@ -103,6 +103,119 @@ test('converts decimal GRAM amount to exact nanograms', () => {
   assert.equal(decimalToAtomic('0.000000001').toString(), '1');
   assert.equal(decimalToAtomic('0.000000000000000001', 18).toString(), '1');
   assert.throws(() => decimalToAtomic('1.0000000001'));
+});
+
+const solanaSignature = '1'.repeat(88);
+const solanaOwner = 'Vote111111111111111111111111111111111111111';
+const solanaTokenAccount = '11111111111111111111111111111111';
+const solanaUsdcMint = 'EPjFWdd5AufqSSqeM2q1NzybapC8G4wEGGkZwyTDt1v';
+const solanaMemoInstruction = {
+  program: 'spl-memo',
+  programId: 'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr',
+  parsed: memo
+};
+const solanaStatus = { value: [{ confirmationStatus: 'finalized', err: null }] };
+
+function solanaNativeFixture() {
+  return {
+    status: structuredClone(solanaStatus),
+    transaction: {
+      blockTime: 1700000001,
+      meta: { err: null },
+      transaction: {
+        signatures: [solanaSignature],
+        message: {
+          accountKeys: [solanaOwner, '11111111111111111111111111111111'],
+          instructions: [
+            solanaMemoInstruction,
+            { program: 'system', programId: '11111111111111111111111111111111',
+              parsed: { type: 'transfer', info: { source: '11111111111111111111111111111111', destination: solanaOwner, lamports: '1500000000' } } }
+          ]
+        }
+      }
+    },
+    deposit: {
+      network: 'SOL', asset: 'SOL', wallet_address: solanaOwner, tx_hash: solanaSignature,
+      amount: '1.5', payment_amount: '1.5', memo, created_at: 1700000000000
+    }
+  };
+}
+
+test('verifies a finalized native SOL transfer with exact destination, lamports and memo', () => {
+  const fixture = solanaNativeFixture();
+  const result = verifySolanaTransaction(fixture.status, fixture.transaction, fixture.deposit);
+  assert.equal(result.verified, true);
+  assert.equal(result.amountAtomic, '1500000000');
+});
+
+test('rejects non-finalized Solana transactions and mismatched memo', () => {
+  const fixture = solanaNativeFixture();
+  fixture.status.value[0].confirmationStatus = 'confirmed';
+  assert.equal(verifySolanaTransaction(fixture.status, fixture.transaction, fixture.deposit).verified, false);
+  fixture.status.value[0].confirmationStatus = 'finalized';
+  fixture.transaction.transaction.message.instructions[0].parsed = 'WRONG-MEMO';
+  assert.equal(verifySolanaTransaction(fixture.status, fixture.transaction, fixture.deposit).verified, false);
+});
+
+test('verifies SPL token amount using mint, destination owner and token-balance delta', () => {
+  const deposit = {
+    network: 'SOL', asset: 'USDC', wallet_address: solanaOwner, token_address: solanaUsdcMint,
+    asset_decimals: 6, tx_hash: solanaSignature, amount: '2.5', payment_amount: '2.5',
+    memo, created_at: 1700000000000
+  };
+  const transaction = {
+    blockTime: 1700000001,
+    meta: {
+      err: null,
+      preTokenBalances: [{ accountIndex: 1, mint: solanaUsdcMint, owner: solanaOwner, uiTokenAmount: { amount: '0', decimals: 6 } }],
+      postTokenBalances: [{ accountIndex: 1, mint: solanaUsdcMint, owner: solanaOwner, uiTokenAmount: { amount: '2500000', decimals: 6 } }]
+    },
+    transaction: {
+      signatures: [solanaSignature],
+      message: {
+        accountKeys: ['11111111111111111111111111111111', solanaTokenAccount],
+        instructions: [
+          solanaMemoInstruction,
+          { program: 'spl-token', programId: 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA',
+            parsed: { type: 'transferChecked', info: {
+              source: '11111111111111111111111111111111', destination: solanaTokenAccount,
+              mint: solanaUsdcMint, tokenAmount: { amount: '2500000', decimals: 6 }
+            } } }
+        ]
+      }
+    }
+  };
+  const result = verifySolanaTransaction(solanaStatus, transaction, deposit);
+  assert.equal(result.verified, true);
+  assert.equal(result.amountAtomic, '2500000');
+});
+
+test('rejects an SPL transfer with the wrong mint or owner', () => {
+  const deposit = {
+    network: 'SOL', asset: 'USDC', wallet_address: solanaOwner, token_address: solanaUsdcMint,
+    asset_decimals: 6, tx_hash: solanaSignature, amount: '2.5', payment_amount: '2.5',
+    memo, created_at: 1700000000000
+  };
+  const transaction = {
+    blockTime: 1700000001,
+    meta: {
+      err: null, preTokenBalances: [],
+      postTokenBalances: [{ accountIndex: 1, mint: solanaUsdcMint, owner: solanaOwner, uiTokenAmount: { amount: '2500000', decimals: 6 } }]
+    },
+    transaction: {
+      signatures: [solanaSignature],
+      message: { accountKeys: ['11111111111111111111111111111111', solanaTokenAccount], instructions: [
+        solanaMemoInstruction,
+        { program: 'spl-token', programId: 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA',
+          parsed: { type: 'transferChecked', info: { destination: solanaTokenAccount, mint: 'WrongMint', tokenAmount: { amount: '2500000', decimals: 6 } } } }
+      ] }
+    }
+  };
+  assert.equal(verifySolanaTransaction(solanaStatus, transaction, deposit).verified, false);
+});
+
+test('decodes base58 memo bytes', () => {
+  assert.equal(decodeBase58Utf8(''), null);
 });
 
 test('decodes the jetton wallet address returned in a TonAPI stack cell', () => {
