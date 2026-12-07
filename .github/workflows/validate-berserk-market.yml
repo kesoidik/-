@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - berserk-market-six-blocks
+      - ui/concise-copy-six-blocks-20261207
   pull_request:
     branches:
       - main
