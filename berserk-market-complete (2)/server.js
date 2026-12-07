@@ -1224,12 +1224,20 @@ async function routeApi(req, res, url) {
     let cursor = null;
     try { cursor = url.searchParams.get('before') ? JSON.parse(url.searchParams.get('before')) : null; } catch {}
     const cursorValid = cursor && Number.isSafeInteger(Number(cursor.createdAt)) && typeof cursor.id === 'string';
-    const rows = cursorValid
-      ? db.prepare(`SELECT id,network,asset,wallet_address AS address,amount,COALESCE(payment_amount,amount) AS paymentAmount,memo,status,tx_hash AS txHash,created_at AS createdAt,submitted_at AS submittedAt
-        FROM deposit_requests WHERE user_id=? AND (created_at<? OR (created_at=? AND id<?))
-        ORDER BY created_at DESC,id DESC LIMIT ?`).all(user.id, Number(cursor.createdAt), Number(cursor.createdAt), cursor.id, limit)
-      : db.prepare(`SELECT id,network,asset,wallet_address AS address,amount,COALESCE(payment_amount,amount) AS paymentAmount,memo,status,tx_hash AS txHash,created_at AS createdAt,submitted_at AS submittedAt
-        FROM deposit_requests WHERE user_id=? ORDER BY created_at DESC,id DESC LIMIT ?`).all(user.id, limit);
+    const clauses = ['user_id=?'];
+    const params = [user.id];
+    const from = Number(url.searchParams.get('from'));
+    const to = Number(url.searchParams.get('to'));
+    if (Number.isSafeInteger(from) && from > 0) { clauses.push('created_at>=?'); params.push(from); }
+    if (Number.isSafeInteger(to) && to > 0) { clauses.push('created_at<?'); params.push(to); }
+    const states = [...new Set(url.searchParams.getAll('state'))].filter(x => ['successful','processing','rejected'].includes(x));
+    const statusValues = states.flatMap(x => x === 'successful' ? ['verified'] : x === 'processing' ? ['awaiting_payment','pending_verification'] : ['rejected']);
+    if (states.length) { clauses.push('status IN (' + statusValues.map(() => '?').join(',') + ')'); params.push(...statusValues); }
+    const networks = [...new Set(url.searchParams.getAll('network'))].filter(x => DEPOSIT_NETWORKS.includes(x));
+    if (networks.length) { clauses.push('network IN (' + networks.map(() => '?').join(',') + ')'); params.push(...networks); }
+    if (cursorValid) { clauses.push('(created_at<? OR (created_at=? AND id<?))'); params.push(Number(cursor.createdAt), Number(cursor.createdAt), cursor.id); }
+    const rows = db.prepare(`SELECT id,network,asset,wallet_address AS address,amount,COALESCE(payment_amount,amount) AS paymentAmount,memo,status,tx_hash AS txHash,created_at AS createdAt,submitted_at AS submittedAt
+      FROM deposit_requests WHERE ${clauses.join(' AND ')} ORDER BY created_at DESC,id DESC LIMIT ?`).all(...params, limit);
     const balances = db.prepare('SELECT asset,amount_atomic AS amountAtomic,updated_at AS updatedAt FROM account_balances WHERE user_id=? ORDER BY asset').all(user.id);
     const last = rows[rows.length - 1];
     return sendJson(res, 200, { deposits: rows, balances, nextBefore: rows.length === limit && last ? { createdAt: last.createdAt, id: last.id } : null });
@@ -2192,15 +2200,23 @@ async function routeApi(req, res, url) {
     let cursor = null;
     try { cursor = url.searchParams.get('before') ? JSON.parse(url.searchParams.get('before')) : null; } catch {}
     const cursorValid = cursor && Number.isSafeInteger(Number(cursor.createdAt)) && typeof cursor.id === 'string';
-    const rows = cursorValid
-      ? db.prepare(`SELECT d.id,d.user_id AS userId,u.email,d.network,d.asset,d.amount,d.payment_amount AS paymentAmount,
-          d.wallet_address AS address,d.memo,d.status,d.tx_hash AS txHash,d.created_at AS createdAt,d.submitted_at AS submittedAt
-        FROM deposit_requests d JOIN users u ON u.id=d.user_id
-        WHERE d.created_at<? OR (d.created_at=? AND d.id<?)
-        ORDER BY d.created_at DESC,d.id DESC LIMIT ?`).all(Number(cursor.createdAt), Number(cursor.createdAt), cursor.id, limit)
-      : db.prepare(`SELECT d.id,d.user_id AS userId,u.email,d.network,d.asset,d.amount,d.payment_amount AS paymentAmount,
-          d.wallet_address AS address,d.memo,d.status,d.tx_hash AS txHash,d.created_at AS createdAt,d.submitted_at AS submittedAt
-        FROM deposit_requests d JOIN users u ON u.id=d.user_id ORDER BY d.created_at DESC,d.id DESC LIMIT ?`).all(limit);
+    const clauses = [];
+    const params = [];
+    const from = Number(url.searchParams.get('from'));
+    const to = Number(url.searchParams.get('to'));
+    if (Number.isSafeInteger(from) && from > 0) { clauses.push('d.created_at>=?'); params.push(from); }
+    if (Number.isSafeInteger(to) && to > 0) { clauses.push('d.created_at<?'); params.push(to); }
+    const states = [...new Set(url.searchParams.getAll('state'))].filter(x => ['successful','processing','rejected'].includes(x));
+    const statusValues = states.flatMap(x => x === 'successful' ? ['verified'] : x === 'processing' ? ['awaiting_payment','pending_verification'] : ['rejected']);
+    if (states.length) { clauses.push('d.status IN (' + statusValues.map(() => '?').join(',') + ')'); params.push(...statusValues); }
+    const networks = [...new Set(url.searchParams.getAll('network'))].filter(x => DEPOSIT_NETWORKS.includes(x));
+    if (networks.length) { clauses.push('d.network IN (' + networks.map(() => '?').join(',') + ')'); params.push(...networks); }
+    if (cursorValid) { clauses.push('(d.created_at<? OR (d.created_at=? AND d.id<?))'); params.push(Number(cursor.createdAt), Number(cursor.createdAt), cursor.id); }
+    const where = clauses.length ? ' WHERE ' + clauses.join(' AND ') : '';
+    const rows = db.prepare(`SELECT d.id,d.user_id AS userId,u.email,d.network,d.asset,d.amount,d.payment_amount AS paymentAmount,
+        d.wallet_address AS address,d.memo,d.status,d.tx_hash AS txHash,d.created_at AS createdAt,d.submitted_at AS submittedAt
+      FROM deposit_requests d JOIN users u ON u.id=d.user_id${where}
+      ORDER BY d.created_at DESC,d.id DESC LIMIT ?`).all(...params, limit);
     const last = rows[rows.length - 1];
     return sendJson(res, 200, { deposits: rows, nextBefore: rows.length === limit && last ? { createdAt: last.createdAt, id: last.id } : null });
   }
