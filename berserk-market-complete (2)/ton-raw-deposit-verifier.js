@@ -196,6 +196,95 @@ function verifyJettonNotificationTrace(trace, deposit, jettonWalletAddress, cano
   return { verified: false, reason: 'matching_jetton_notification_not_found' };
 }
 
+const EVM_TRANSFER_TOPIC = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
+const EVM_CHAIN_IDS = { ETH: 1n, BNB: 56n, BASE: 8453n };
+const EVM_MIN_CONFIRMATIONS = { ETH: 64n, BNB: 15n, BASE: 20n };
+
+function hexBigInt(value) {
+  if (typeof value !== 'string' || !/^0x[0-9a-f]+$/i.test(value)) return null;
+  try { return BigInt(value); } catch { return null; }
+}
+
+function verifyEvmTransaction(data, deposit) {
+  const chainId = hexBigInt(data?.chainId);
+  const transaction = data?.transaction;
+  const receipt = data?.receipt;
+  const block = data?.block;
+  const expectedChainId = EVM_CHAIN_IDS[deposit?.network];
+  if (!expectedChainId || chainId !== expectedChainId) return { verified: false, reason: 'wrong_chain' };
+  if (!transaction || !receipt || !block || String(receipt.status).toLowerCase() !== '0x1') {
+    return { verified: false, reason: 'transaction_failed_or_missing' };
+  }
+  const submittedHash = String(deposit?.tx_hash || '').replace(/^0x/i, '').toLowerCase();
+  if (!/^[a-f0-9]{64}$/.test(submittedHash)
+      || String(transaction.hash || '').replace(/^0x/i, '').toLowerCase() !== submittedHash
+      || String(receipt.transactionHash || '').replace(/^0x/i, '').toLowerCase() !== submittedHash) {
+    return { verified: false, reason: 'transaction_hash_mismatch' };
+  }
+  const transactionBlock = hexBigInt(transaction.blockNumber);
+  const receiptBlock = hexBigInt(receipt.blockNumber);
+  const latestBlock = hexBigInt(data.latestBlock);
+  const blockNumber = hexBigInt(block.number);
+  const blockTime = hexBigInt(block.timestamp);
+  if (transactionBlock === null || receiptBlock === null || latestBlock === null
+      || blockNumber === null || blockTime === null
+      || transactionBlock !== receiptBlock || transactionBlock !== blockNumber
+      || (receipt.blockHash && block.hash && String(receipt.blockHash).toLowerCase() !== String(block.hash).toLowerCase())
+      || (transaction.blockHash && block.hash && String(transaction.blockHash).toLowerCase() !== String(block.hash).toLowerCase())) {
+    return { verified: false, reason: 'block_data_mismatch' };
+  }
+  const confirmations = latestBlock - transactionBlock + 1n;
+  if (confirmations < EVM_MIN_CONFIRMATIONS[deposit.network]) {
+    return { verified: false, reason: 'not_enough_confirmations', confirmations: confirmations.toString() };
+  }
+  const minTime = Math.floor(Number(deposit?.created_at) / 1000) - 60;
+  if (!Number.isFinite(minTime) || Number(blockTime) < minTime) {
+    return { verified: false, reason: 'transaction_time_invalid' };
+  }
+
+  let decimals;
+  let expectedAmount;
+  try {
+    decimals = ['ETH','BNB'].includes(deposit.asset) ? 18 : Number(deposit.asset_decimals);
+    if (!Number.isInteger(decimals) || decimals < 0 || decimals > 18) throw new Error('invalid decimals');
+    expectedAmount = decimalToAtomic(deposit.payment_amount || deposit.amount, decimals);
+    if (expectedAmount <= 0n) throw new Error('invalid amount');
+  } catch {
+    return { verified: false, reason: 'amount_invalid' };
+  }
+
+  const nativeAsset = (deposit.network === 'ETH' && deposit.asset === 'ETH')
+    || (deposit.network === 'BNB' && deposit.asset === 'BNB')
+    || (deposit.network === 'BASE' && deposit.asset === 'ETH');
+  if (nativeAsset) {
+    if (String(transaction.to || '').toLowerCase() !== String(deposit.wallet_address || '').toLowerCase()
+        || !['0x', '0x0'].includes(String(transaction.input || '').toLowerCase())
+        || hexBigInt(transaction.value) !== expectedAmount) {
+      return { verified: false, reason: 'native_transfer_mismatch' };
+    }
+    return { verified: true, amountAtomic: expectedAmount.toString(), asset: deposit.asset, confirmations: confirmations.toString() };
+  }
+
+  if (!['USDT','USDC'].includes(deposit.asset)
+      || !/^0x[a-f0-9]{40}$/i.test(String(deposit.token_address || ''))
+      || String(transaction.to || '').toLowerCase() !== String(deposit.token_address).toLowerCase()
+      || !Array.isArray(receipt.logs)) {
+    return { verified: false, reason: 'unsupported_asset_or_contract' };
+  }
+  const recipientTopic = String(deposit.wallet_address || '').replace(/^0x/i, '').toLowerCase().padStart(64, '0');
+  const matchingTransfer = receipt.logs.some(log => {
+    const topics = Array.isArray(log.topics) ? log.topics : [];
+    if (log.removed === true || String(log.address || '').toLowerCase() !== String(deposit.token_address).toLowerCase()
+        || String(topics[0] || '').toLowerCase() !== EVM_TRANSFER_TOPIC
+        || String(topics[2] || '').replace(/^0x/i, '').toLowerCase() !== recipientTopic) return false;
+    const amount = hexBigInt(log.data);
+    return amount !== null && amount === expectedAmount;
+  });
+  return matchingTransfer
+    ? { verified: true, amountAtomic: expectedAmount.toString(), asset: deposit.asset, confirmations: confirmations.toString() }
+    : { verified: false, reason: 'erc20_transfer_mismatch' };
+}
+
 const SOLANA_MEMO_PROGRAM_ID = 'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr';
 const SOLANA_TOKEN_PROGRAM_ID = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
 
@@ -443,4 +532,4 @@ function verifyNativeGramTrace(trace, deposit, canonicalizeAddress) {
   return { verified: false, reason: 'matching_successful_transfer_not_found' };
 }
 
-module.exports = { tonHashToHex, decodeTonTextComment, decodeJettonTransferNotification, decodeTonStackAddress, traceHasMessagePath, verifyJettonNotificationTrace, verifySolanaTransaction, decodeBase58Utf8, successfulOrdinaryTransaction, decimalToAtomic, verifyNativeGramTrace };
+module.exports = { tonHashToHex, decodeTonTextComment, decodeJettonTransferNotification, decodeTonStackAddress, traceHasMessagePath, verifyJettonNotificationTrace, verifySolanaTransaction, verifyEvmTransaction, decodeBase58Utf8, successfulOrdinaryTransaction, decimalToAtomic, verifyNativeGramTrace };
