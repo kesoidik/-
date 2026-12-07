@@ -41,7 +41,8 @@ async function apiRequest(path, options = {}) {
   const requestPath = String(path).split('?')[0];
   const passkeyExemptPaths = ['/api/auth/logout', '/api/auth/passkeys/register-options', '/api/auth/passkeys/register-verify', '/api/auth/passkeys/recover'];
   if (currentUser?.isRootSession && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(requestMethod) && !passkeyExemptPaths.includes(requestPath)) {
-    headers['X-BM-Passkey-Proof'] = JSON.stringify(await createRootPasskeyProof(requestPath, requestMethod));
+    const proof = await createRootPasskeyProof(requestPath, requestMethod);
+    if (proof) headers['X-BM-Passkey-Proof'] = JSON.stringify(proof);
   }
   let response;
   try {
@@ -119,9 +120,10 @@ function serializeWebAuthnCredential(credential) {
   return result;
 }
 async function createRootPasskeyProof(targetPath, targetMethod) {
-  if (!window.PublicKeyCredential || !navigator.credentials?.get) throw new Error('Этот браузер не поддерживает WebAuthn. Откройте Berserk Market в актуальном браузере через localhost или HTTPS.');
   const query = new URLSearchParams({ method: targetMethod, path: targetPath });
   const challengeData = await apiRequest('/api/auth/root-proof/options?' + query.toString());
+  if (challengeData.required === false) return null;
+  if (!window.PublicKeyCredential || !navigator.credentials?.get) throw new Error('Этот браузер не поддерживает WebAuthn. Откройте Berserk Market в актуальном браузере через localhost или HTTPS.');
   const assertion = await navigator.credentials.get({ publicKey: preparePublicKeyOptions(challengeData.options) });
   if (!assertion) throw new Error('Подтверждение ключом доступа отменено. Операция не выполнена.');
   return { requestId: challengeData.requestId, response: serializeWebAuthnCredential(assertion) };
@@ -390,14 +392,14 @@ function formatTon(n) {
   }).format(Number(n) || 0);
 }
 function escapeHtml(str) {
-  if (!str) return '';
-  return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  if (str === null || str === undefined) return '';
+  return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
 
 function requestBuyerContact() {
   const previous = localStorage.getItem('bm_buyer_contact') || '';
-  const value = window.prompt('Оставьте контакт для связи по заказу (Telegram @username, email или телефон):', previous);
+  const value = window.prompt('Контакт для связи (Telegram, email или телефон):', previous);
   if (value === null) return '';
   const contact = value.trim().slice(0, 120);
   if (contact.length < 3) { showToast('Укажите корректный контакт для связи', 'error'); return ''; }
@@ -550,7 +552,7 @@ window.verifyOrderTon = async function(id) {
     if (index >= 0) orders[index] = updated;
     renderOrdersTable();
     renderMyOrders();
-    if (updated.status === 'paid' || updated.status === 'usdt_sent') showToast('GRAM-платёж подтверждён сервером по блокчейну', 'success');
+    if (updated.status === 'paid' || updated.status === 'usdt_sent') showToast('Оплата GRAM подтверждена в сети.', 'success');
     else showToast('Транзакция с точной суммой и MEMO пока не найдена', 'error');
   } catch (error) {
     showToast('Ошибка проверки GRAM: ' + (error.message || 'неизвестная ошибка'), 'error');
@@ -637,8 +639,8 @@ async function requestAccountPasswordReset() {
   }
 }
 
-function depositNetworkLabel(network) { return network === 'TON' ? 'GRAM' : network; }
-function depositAssetLabel(asset) { return asset === 'TON' ? 'GRAM' : asset; }
+function depositNetworkLabel(network) { return network; }
+function depositAssetLabel(asset) { return asset; }
 
 function depositStatusLabel(status) {
   return ({ awaiting_payment: 'Ожидает перевода', pending_verification: 'Хэш отправлен — ожидает проверки', credited: 'Зачислено', verified: 'Зачислено', rejected: 'Отклонено', expired: 'Истекла' })[status] || status;
@@ -653,7 +655,7 @@ async function loadMoreUserDeposits() {
     const query = new URLSearchParams({ limit: '50', before: JSON.stringify(userDepositsBefore) });
     appendDepositFilters(query, 'userDeposit');
     const data = await apiRequest('/api/deposits?' + query.toString());
-    const html = (data.deposits || []).map(d => `<article style="padding:12px;border:1px solid var(--border);border-radius:9px;background:rgba(0,0,0,.12);"><strong>${escapeHtml(d.asset === 'TON' ? 'GRAM' : d.asset)} · ${escapeHtml(depositNetworkLabel(d.network))} — ${escapeHtml(d.paymentAmount || d.amount)} к оплате</strong><span style="margin-left:8px;color:var(--text-muted);font-size:.8rem;">${escapeHtml(depositStatusLabel(d.status))}</span>${d.txHash ? '<p><code style="overflow-wrap:anywhere;">'+escapeHtml(d.txHash)+'</code></p>' : ''}${d.status === 'pending_verification' ? '<button type="button" class="btn btn-outline" data-deposit-verify="'+escapeHtml(d.id)+'" style="margin-top:8px;">Проверить ещё раз</button>' : ''}</article>`).join('');
+    const html = (data.deposits || []).map(d => `<article style="padding:12px;border:1px solid var(--border);border-radius:9px;background:rgba(0,0,0,.12);"><strong>${escapeHtml(d.asset)} · ${escapeHtml(depositNetworkLabel(d.network))} — ${escapeHtml(d.paymentAmount || d.amount)} к оплате</strong><span style="margin-left:8px;color:var(--text-muted);font-size:.8rem;">${escapeHtml(depositStatusLabel(d.status))}</span>${d.txHash ? '<p><code style="overflow-wrap:anywhere;">'+escapeHtml(d.txHash)+'</code></p>' : ''}${d.status === 'pending_verification' ? '<button type="button" class="btn btn-outline" data-deposit-verify="'+escapeHtml(d.id)+'" style="margin-top:8px;">Проверить ещё раз</button>' : ''}</article>`).join('');
     list.insertAdjacentHTML('beforeend', html);
     userDepositsBefore = data.nextBefore || null;
     button.style.display = userDepositsBefore ? '' : 'none';
@@ -672,7 +674,7 @@ async function loadDepositPanel() {
     const [config, data] = await Promise.all([apiRequest('/api/settings'), apiRequest('/api/deposits?' + historyQuery.toString())]);
     const balanceNode = document.getElementById('accountDepositBalances');
     if (balanceNode) {
-      const labels = { TON: 'GRAM', SOL: 'SOL', ETH: 'ETH', BNB: 'BNB', TRX: 'TRX', USDT: 'USDT', USDC: 'USDC' }, scale = 10n ** 18n;
+      const labels = { GRAM: 'GRAM', TON: 'TON', SOL: 'SOL', ETH: 'ETH', BNB: 'BNB', TRX: 'TRX', USDT: 'USDT', USDC: 'USDC' }, scale = 10n ** 18n;
       const rows = (data.balances || []).map(balance => { const atomic = BigInt(String(balance.amountAtomic || '0')), whole = atomic / scale, fraction = (atomic % scale).toString().padStart(18, '0').replace(/0+$/, ''); return { atomic, label: labels[balance.asset] || balance.asset, amount: whole.toString() + (fraction ? '.' + fraction : '') }; }).filter(balance => balance.atomic > 0n);
       balanceNode.textContent = rows.length ? 'Баланс: ' + rows.map(balance => balance.label + ' — ' + balance.amount + ' ' + balance.label).join(' · ') : 'Баланс: пока нет зачисленных средств';
     }
@@ -693,7 +695,7 @@ async function loadDepositPanel() {
     status.textContent = pairs.length ? 'Доступные способы пополнения загружены.' : 'Владелец сайта ещё не настроил адреса для пополнения.';
     list.innerHTML = (data.deposits || []).map(d => `
       <article style="padding:12px;border:1px solid var(--border);border-radius:9px;background:rgba(0,0,0,.12);">
-        <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;"><strong>${escapeHtml(d.asset === 'TON' ? 'GRAM' : d.asset)} · ${escapeHtml(depositNetworkLabel(d.network))} — ${escapeHtml(d.paymentAmount || d.amount)} к оплате</strong>${d.paymentAmount && d.paymentAmount !== d.amount ? '<div style="font-size:.78rem;color:var(--text-muted);margin-top:4px;">Вы указали: '+escapeHtml(d.amount)+' · Уникальная сумма заявки: '+escapeHtml(d.paymentAmount)+'</div>' : ''}<span style="font-size:.8rem;color:var(--text-muted);">${escapeHtml(depositStatusLabel(d.status))}</span></div>
+        <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;"><strong>${escapeHtml(d.asset)} · ${escapeHtml(depositNetworkLabel(d.network))} — ${escapeHtml(d.paymentAmount || d.amount)} к оплате</strong>${d.paymentAmount && d.paymentAmount !== d.amount ? '<div style="font-size:.78rem;color:var(--text-muted);margin-top:4px;">Вы указали: '+escapeHtml(d.amount)+' · Уникальная сумма заявки: '+escapeHtml(d.paymentAmount)+'</div>' : ''}<span style="font-size:.8rem;color:var(--text-muted);">${escapeHtml(depositStatusLabel(d.status))}</span></div>
         <p style="font-size:.78rem;color:var(--text-muted);margin:7px 0 3px;">Адрес получателя</p><code style="display:block;overflow-wrap:anywhere;user-select:all;">${escapeHtml(d.address)}</code>
         ${d.memo ? '<p style="font-size:.78rem;color:var(--text-muted);margin:8px 0 3px;">Memo / комментарий — обязательно укажите</p><code style="display:block;overflow-wrap:anywhere;user-select:all;">'+escapeHtml(d.memo)+'</code>' : ''}
         ${d.txHash ? '<p style="font-size:.78rem;color:var(--text-muted);margin:8px 0 3px;">Хэш транзакции</p><code style="display:block;overflow-wrap:anywhere;">'+escapeHtml(d.txHash)+'</code>' : ''}
@@ -995,7 +997,7 @@ async function exportAccountData() {
     link.click();
     link.remove();
     URL.revokeObjectURL(objectUrl);
-    if (status) status.textContent = 'Экспорт подготовлен. Храните файл в безопасном месте: он содержит персональные данные и историю заказов.';
+    if (status) status.textContent = 'Экспорт готов. Храните файл в безопасном месте: в нём есть личные данные и история заказов.';
     showToast('Данные аккаунта подготовлены к скачиванию.', 'success');
   } catch (error) {
     if (status) status.textContent = error.message || 'Не удалось подготовить экспорт.';
@@ -1214,9 +1216,14 @@ async function loadTotpStatus() {
       : '2FA выключена. Владелец должен включить её из этой действующей сессии; после включения новые входы потребуют код.';
     if (setup) setup.style.display = accountTotpEnabled ? 'none' : 'flex';
     if (disable) disable.style.display = accountTotpEnabled ? 'flex' : 'none';
+    renderOptionalTotpInputs(accountTotpEnabled);
   } catch (error) {
+    renderOptionalTotpInputs(true);
     if (status) status.textContent = 'Не удалось загрузить состояние 2FA: ' + error.message;
   }
+}
+function renderOptionalTotpInputs(enabled) {
+  document.querySelectorAll('[data-totp-optional]').forEach(field => { field.hidden = !enabled; });
 }
 async function startTotpSetup() {
   const passwordInput = document.getElementById('accountTotpPassword');
@@ -1373,6 +1380,7 @@ async function loadPasskeyStatus() {
   const panel = document.getElementById('passkeySecurityPanel');
   const status = document.getElementById('passkeySecurityStatus');
   const button = document.getElementById('passkeyRegisterBtn');
+  const recoverButton = document.getElementById('passkeyRecoverBtn');
   const list = document.getElementById('passkeyList');
   if (!panel || !currentUser) return;
   panel.style.display = currentUser.isRootSession ? 'block' : 'none';
@@ -1380,9 +1388,10 @@ async function loadPasskeyStatus() {
   try {
     const data = await apiRequest('/api/auth/passkeys/status');
     const passkeys = Array.isArray(data.passkeys) ? data.passkeys : [];
+    if (recoverButton) recoverButton.style.display = Number(data.count || 0) > 0 ? '' : 'none';
     if (status) status.textContent = data.count
-      ? 'Зарегистрировано ключей доступа: ' + data.count + '. Для каждого изменяющего действия требуется подтверждение.'
-      : 'Ключ доступа ещё не зарегистрирован. До регистрации изменяющие действия корневой сессии будут заблокированы.';
+      ? 'Зарегистрировано ключей доступа: ' + data.count + '. Изменения подтверждаются ключом.'
+      : 'Windows Hello / FIDO2 не включён. Операции доступны без него.';
     if (button) button.textContent = data.count ? 'Добавить ещё один ключ доступа' : 'Зарегистрировать Windows Hello / FIDO2';
     if (list) list.innerHTML = passkeys.length ? passkeys.map(item => {
       const transports = Array.isArray(item.transports) && item.transports.length ? item.transports.join(', ') : 'не указан';
@@ -1434,8 +1443,10 @@ async function registerAccountPasskey() {
   let totpCode = '';
   try {
     const currentStatus = await apiRequest('/api/auth/passkeys/status');
-    totpCode = window.prompt('Введите код 2FA или один резервный код:') || '';
-    if (!totpCode) throw new Error('Регистрация отменена: требуется подтверждение 2FA.');
+    if (currentStatus.totpEnabled) {
+      totpCode = window.prompt('Введите код 2FA или один резервный код:') || '';
+      if (!totpCode) throw new Error('Регистрация отменена: требуется подтверждение 2FA.');
+    }
     if (button) button.disabled = true;
     if (status) status.textContent = 'Подготавливаем регистрацию ключа…';
     const challenge = await apiRequest('/api/auth/passkeys/register-options', {
@@ -1463,12 +1474,18 @@ async function recoverAccountPasskeys() {
   const status = document.getElementById('passkeySecurityStatus');
   const password = window.prompt('Для восстановления введите текущий пароль аккаунта:');
   if (password === null || !password) return;
-  const totpCode = window.prompt('Введите действующий код 2FA или один резервный код. Код будет использован однократно:');
-  if (totpCode === null || !totpCode) return;
-  const confirmed = window.confirm('ВНИМАНИЕ: все зарегистрированные ключи доступа будут удалены, а все остальные сессии завершены. Текущий браузер останется корневым. Продолжить?');
-  if (!confirmed) return;
   if (button) button.disabled = true;
   try {
+    const currentStatus = await apiRequest('/api/auth/passkeys/status');
+    if (!Number(currentStatus.count || 0)) throw new Error('В аккаунте нет зарегистрированных ключей доступа для восстановления.');
+    let totpCode = '';
+    if (currentStatus.totpEnabled) {
+      const enteredCode = window.prompt('Введите действующий код 2FA или один резервный код. Код будет использован однократно:');
+      if (enteredCode === null || !enteredCode.trim()) return;
+      totpCode = enteredCode.trim();
+    }
+    const confirmed = window.confirm('ВНИМАНИЕ: все зарегистрированные ключи доступа будут удалены, а все остальные сессии завершены. Текущий браузер останется корневым. Продолжить?');
+    if (!confirmed) return;
     const result = await apiRequest('/api/auth/passkeys/recover', {
       method: 'POST',
       body: JSON.stringify({ password, totpCode })
@@ -1654,7 +1671,7 @@ window.showOrderHistory = async function(id) {
 function renderMyOrders() {
   const container = document.getElementById('myOrdersList');
   if (!container) return;
-  if (!currentUser) { container.innerHTML = '<p class="empty-state">Оформлять заказы можно без аккаунта. Войдите или зарегистрируйтесь, чтобы привязать гостевые заказы к профилю и видеть историю покупок.</p>'; return; }
+  if (!currentUser) { container.innerHTML = '<p class="empty-state">Заказ можно оформить без аккаунта. Войдите, чтобы сохранить историю покупок.</p>'; return; }
   const statusRu = { new: 'Заявка принята', awaiting_payment: 'Ожидает оплату GRAM', paid: 'GRAM получен · ожидает выдачи', usdt_sent: 'Токен отправлен', completed: 'Выполнено', cancelled: 'Отменён' };
   // GET /api/orders is already scoped by immutable user_id (and the guest-order token).
   // Do not filter by mutable email: that would hide guest-linked orders from the account.
@@ -1699,7 +1716,7 @@ function setupAdmin() {
         return;
       }
       settings.tonAddress = addr;
-      settings.depositWallets = (settings.depositWallets || []).map(wallet => wallet.network === 'TON' && wallet.asset === 'TON' ? { ...wallet, address: addr } : wallet);
+      settings.depositWallets = (settings.depositWallets || []).map(wallet => wallet.network === 'TON' && ['GRAM','TON'].includes(wallet.asset) ? { ...wallet, address: addr } : wallet);
       try { await saveSettings(); } catch (error) { showToast(error.message, 'error'); return; }
       const ok = document.getElementById('tonAddressSaved');
       if (ok) {
@@ -1710,15 +1727,28 @@ function setupAdmin() {
     });
   }
 
+  const officialDepositTokens = {
+    'TON:USDT': ['EQCxE6mUtQJKFnGfaROTKOt1lZbDiiX1kCixRv7Nw2Id_sDs', 6],
+    'SOL:USDT': ['Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB', 6],
+    'SOL:USDC': ['EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', 6],
+    'TRX:USDT': ['TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t', 6],
+    'ETH:USDT': ['0xdac17f958d2ee523a2206206994597c13d831ec7', 6],
+    'ETH:USDC': ['0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48', 6],
+    'BASE:USDC': ['0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913', 6]
+  };
   const syncDepositTokenConfig = () => {
     const network = document.getElementById('depositWalletNetwork')?.value || '';
     const asset = document.getElementById('depositWalletAsset')?.value || '';
     const box = document.getElementById('depositTokenConfig');
-    const needsToken = ['TON','SOL','ETH','BNB','BASE','TRX'].includes(network) && ['USDT','USDC'].includes(asset);
-    if (box) box.style.display = needsToken ? 'grid' : 'none';
+    const official = officialDepositTokens[network + ':' + asset];
+    if (box) box.style.display = official ? 'grid' : 'none';
     const label = document.querySelector('label[for="depositWalletTokenAddress"]');
     const input = document.getElementById('depositWalletTokenAddress');
-    if (label) label.textContent = network === 'SOL' ? 'SPL mint (Solana)' : network === 'TON' ? 'Jetton master-контракт (сеть GRAM)' : network === 'TRX' ? 'TRC-20 contract (TRON)' : 'ERC-20 contract (' + (network || 'EVM') + ')';
+    if (label) label.textContent = network === 'SOL' ? 'SPL mint (Solana)' : network === 'TON' ? 'Jetton master USDT (TON)' : network === 'TRX' ? 'TRC-20 contract (TRON)' : 'ERC-20 contract (' + (network || 'EVM') + ')';
+    if (input && official) input.value = official[0];
+    const decimalsField = document.getElementById('depositWalletDecimals');
+    if (decimalsField && official) decimalsField.value = String(official[1]);
+    if (decimalsField && network === 'TON' && asset === 'GRAM') decimalsField.value = '9';
     if (input) input.placeholder = network === 'SOL' ? 'Адрес mint Solana' : network === 'TON' ? 'EQ… / UQ… / 0:…' : network === 'TRX' ? 'T…' : '0x…';
   };
   document.getElementById('depositWalletNetwork')?.addEventListener('change', syncDepositTokenConfig);
@@ -1733,17 +1763,18 @@ function setupAdmin() {
     const decimalsInput = String(document.getElementById('depositWalletDecimals')?.value ?? '').trim();
     const decimals = decimalsInput === '' ? NaN : Number(decimalsInput);
     if (!isValidAddressForNetwork(address, network)) { showToast('Адрес не соответствует выбранной сети: ' + networkAddressHint(network), 'error'); return; }
-    if (['TON','SOL','ETH','BNB','BASE','TRX'].includes(network) && ['USDT','USDC'].includes(asset)) {
-      if (!isValidAddressForNetwork(tokenAddress, network)) {
-        showToast(network === 'SOL' ? 'Укажите корректный SPL mint Solana' : network === 'TON' ? 'Укажите корректный Jetton master-контракт GRAM' : network === 'TRX' ? 'Укажите корректный TRC-20 contract TRON' : 'Укажите корректный ERC-20 contract', 'error');
+    const official = officialDepositTokens[network + ':' + asset];
+    if (['USDT','USDC'].includes(asset) && !official) { showToast('Этот токен официально не поддерживается в выбранной сети.', 'error'); return; }
+    if (official) {
+      if (tokenAddress !== official[0] || decimals !== official[1] || !isValidAddressForNetwork(tokenAddress, network)) {
+        showToast('Контракт или decimals не совпадают с официальной конфигурацией этого токена.', 'error');
         return;
       }
-      if (!Number.isInteger(decimals) || decimals < 0 || decimals > 18) { showToast('Decimals должны быть целым числом от 0 до 18', 'error'); return; }
     }
     const wallets = settings.depositWallets || [];
     if (wallets.some(item => item.network === network && item.asset === asset)) { showToast('Для этого актива и сети адрес уже добавлен', 'error'); return; }
     if (wallets.length >= 30) { showToast('Можно добавить не более 30 адресов', 'error'); return; }
-    wallets.push({ network, asset, address, ...(tokenAddress && ['TON','SOL','ETH','BNB','BASE','TRX'].includes(network) && ['USDT','USDC'].includes(asset) ? { tokenAddress, decimals } : {}), enabled: true });
+    wallets.push({ network, asset, address, ...(official ? { tokenAddress, decimals } : {}), ...(asset === 'GRAM' ? { decimals: 9 } : {}), enabled: true });
     settings.depositWallets = wallets;
     document.getElementById('depositWalletAddress').value = '';
     if (document.getElementById('depositWalletTokenAddress')) document.getElementById('depositWalletTokenAddress').value = '';
@@ -1780,7 +1811,7 @@ function setupAdmin() {
   const settingsBox = document.getElementById('tonSettingsBox');
   if (settingsBox && !document.getElementById('contactLinksEditor')) {
     const editor = document.createElement('div'); editor.id = 'contactLinksEditor'; editor.style.cssText = 'margin-top:20px;padding-top:16px;border-top:1px solid var(--border);';
-    editor.innerHTML = `<h3 style="margin:0 0 8px;font-size:1.05rem;">Ссылки для связи</h3><p style="color:var(--text-muted);font-size:.88rem;margin-bottom:10px;">Каждая строка: название|ссылка. Например: Telegram|https://t.me/username</p><textarea id="contactLinksInput" rows="5" placeholder="Владелец|https://t.me/username&#10;Телеграм-канал|https://t.me/+invite" style="width:100%;padding:10px;background:rgba(255,255,255,.06);border:1px solid var(--border);border-radius:8px;color:#fff;"></textarea><button type="button" class="btn btn-primary" id="saveContactLinksBtn" style="margin-top:10px;">Сохранить ссылки</button>`;
+    editor.innerHTML = `<h3 style="margin:0 0 8px;font-size:1.05rem;">Ссылки для связи</h3><p style="color:var(--text-muted);font-size:.88rem;margin-bottom:10px;">Формат: название|ссылка. Например: Telegram|https://t.me/username</p><textarea id="contactLinksInput" rows="5" placeholder="Владелец|https://t.me/username&#10;Канал|https://t.me/+invite" style="width:100%;padding:10px;background:rgba(255,255,255,.06);border:1px solid var(--border);border-radius:8px;color:#fff;"></textarea><button type="button" class="btn btn-primary" id="saveContactLinksBtn" style="margin-top:10px;">Сохранить ссылки</button>`;
     settingsBox.appendChild(editor);
     document.getElementById('saveContactLinksBtn').addEventListener('click', async () => {
       const lines = document.getElementById('contactLinksInput').value.split(/\r?\n/).map(x => x.trim()).filter(Boolean);
@@ -1801,10 +1832,10 @@ function renderDepositWallets() {
     container.innerHTML = '<div style="padding:12px;border:1px dashed var(--border);border-radius:8px;color:var(--text-muted);font-size:.86rem;">Адреса ещё не добавлены. Старый GRAM-адрес продолжает работать для существующих заказов.</div>';
     return;
   }
-  const networkNames = { TON: 'GRAM', SOL: 'Solana', TRX: 'TRON', ETH: 'Ethereum', BNB: 'BNB Smart Chain', BASE: 'Base' };
+  const networkNames = { TON: 'TON', SOL: 'Solana', TRX: 'TRON', ETH: 'Ethereum', BNB: 'BNB Smart Chain', BASE: 'Base' };
   container.innerHTML = wallets.map((wallet, index) => '<div style="display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:10px;align-items:center;padding:10px;border:1px solid var(--border);border-radius:8px;">' +
     '<input type="checkbox" data-wallet-enabled="' + index + '"' + (wallet.enabled !== false ? ' checked' : '') + ' aria-label="Включить адрес">' +
-    '<div style="min-width:0;"><strong>' + escapeHtml(depositAssetLabel(wallet.asset)) + ' · ' + escapeHtml(networkNames[wallet.network] || wallet.network) + '</strong><div style="font-family:monospace;font-size:.76rem;overflow-wrap:anywhere;color:var(--text-muted);">' + escapeHtml(wallet.address) + '</div>' + (wallet.tokenAddress ? '<div style="font-size:.75rem;color:var(--text-muted);overflow-wrap:anywhere;">Mint / Master: ' + escapeHtml(wallet.tokenAddress) + ' · decimals: ' + escapeHtml(wallet.decimals) + '</div>' : (['TON','SOL','ETH','BNB','BASE','TRX'].includes(wallet.network) && ['USDT','USDC'].includes(wallet.asset) ? '<div style="font-size:.75rem;color:var(--danger);">Не задан token contract / mint</div>' : '')) + '</div>' +
+    '<div style="min-width:0;"><strong>' + escapeHtml(depositAssetLabel(wallet.asset)) + ' · ' + escapeHtml(networkNames[wallet.network] || wallet.network) + '</strong><div style="font-family:monospace;font-size:.76rem;overflow-wrap:anywhere;color:var(--text-muted);">' + escapeHtml(wallet.address) + '</div>' + (wallet.tokenAddress ? '<div style="font-size:.75rem;color:var(--text-muted);overflow-wrap:anywhere;">Mint / Master: ' + escapeHtml(wallet.tokenAddress) + ' · decimals: ' + escapeHtml(wallet.decimals) + '</div>' : (['TON','SOL','ETH','BNB','BASE','TRX'].includes(wallet.network) && (['USDT','USDC'].includes(wallet.asset) || wallet.asset === 'GRAM') ? '<div style="font-size:.75rem;color:var(--danger);">Не задан token contract / mint</div>' : '')) + '</div>' +
     '<button type="button" class="btn btn-outline" data-wallet-remove="' + index + '" style="padding:5px 9px;">Удалить</button></div>').join('');
 }
 
@@ -2618,14 +2649,14 @@ function renderTonOrderPayment(order, orderTitle, receiveDescription) {
       <div style="margin-top:6px;color:var(--text-muted);font-size:0.82rem;word-break:break-word;">${escapeHtml(receiveDescription)}</div>
     </div>
     <div style="margin-bottom:12px;">
-      <div style="font-size:0.8rem;color:var(--text-muted);margin-bottom:6px;">Адрес оплаты (сеть GRAM)</div>
+      <div style="font-size:0.8rem;color:var(--text-muted);margin-bottom:6px;">Адрес оплаты (TON · GRAM)</div>
       <div style="display:flex;gap:8px;align-items:center;">
         <code id="payTonAddr" style="flex:1;min-width:0;word-break:break-all;font-size:0.8rem;background:rgba(255,255,255,0.06);padding:10px 12px;border-radius:10px;border:1px solid var(--border);">${escapeHtml(getTonAddress())}</code>
         <button type="button" class="btn btn-outline" id="copyTonAddrBtn" style="white-space:nowrap;padding:10px 12px;">Копировать</button>
       </div>
     </div>
     <div style="margin-bottom:12px;">
-      <div style="font-size:0.8rem;color:var(--text-muted);margin-bottom:6px;">Обязательный комментарий к переводу (MEMO)</div>
+      <div style="font-size:0.8rem;color:var(--text-muted);margin-bottom:6px;">Обязательный MEMO</div>
       <div style="display:flex;gap:8px;align-items:center;">
         <code id="payMemoCode" style="flex:1;word-break:break-all;font-size:1rem;font-weight:700;background:rgba(255,255,255,0.06);padding:10px 12px;border-radius:10px;border:1px solid var(--border);">${escapeHtml(order.memo)}</code>
         <button type="button" class="btn btn-outline" id="copyMemoBtn" style="white-space:nowrap;padding:10px 12px;">Копировать</button>
@@ -2634,7 +2665,7 @@ function renderTonOrderPayment(order, orderTitle, receiveDescription) {
     <div id="payStatusBlock" style="text-align:center;padding:18px 12px;margin-bottom:12px;">
       <div class="pay-spinner" id="paySpinner" aria-hidden="true"></div>
       <div id="payStatus" style="margin-top:12px;color:var(--text-muted);font-size:0.95rem;">Ожидаем поступление GRAM</div>
-      <div id="payStatusSub" style="margin-top:4px;font-size:0.8rem;color:var(--text-muted);">Проверяем транзакцию в блокчейне по точной сумме и уникальному MEMO.</div>
+      <div id="payStatusSub" style="margin-top:4px;font-size:0.8rem;color:var(--text-muted);">Проверяем сумму и MEMO в блокчейне.</div>
     </div>
     <button type="button" class="btn btn-outline" style="width:100%;" id="cancelPayBtn">Отменить заказ</button>
   `;
@@ -2671,7 +2702,7 @@ function renderTonOrderPayment(order, orderTitle, receiveDescription) {
       spinnerEl.textContent = '✓';
     }
     if (statusEl) statusEl.innerHTML = '<span style="color:#2ecc71;font-weight:600;">Платёж подтверждён в GRAM</span>';
-    if (statusSub) statusSub.textContent = `Получено ${formatTon(hit.valueTon)} GRAM. Следующий шаг — отправка токена продавцом вручную.`;
+    if (statusSub) statusSub.textContent = `Получено ${formatTon(hit.valueTon)} GRAM. Продавец отправит токен вручную.`;
     const cancelBtn = document.getElementById('cancelPayBtn');
     if (cancelBtn) {
       cancelBtn.textContent = 'Закрыть';
@@ -2694,7 +2725,7 @@ function openProductModal(id) {
       <div style="text-align:center;margin-bottom:16px;font-size:3rem;">⭐</div>
       <div class="product-category">Telegram</div>
       <h2 style="margin:8px 0 12px;font-family:'Orbitron',sans-serif;">Telegram Stars</h2>
-      <p style="color:var(--text-muted);line-height:1.5;margin-bottom:18px;">От 50 до 10 000 Stars. Только цифры и латинский username.</p>
+      <p style="color:var(--text-muted);line-height:1.5;margin-bottom:18px;">50–10 000 Stars. Укажите количество и username без @.</p>
       <div class="form-group">
         <label>Количество Stars (50–10000)</label>
         <input type="text" inputmode="numeric" id="starsQty" value="100" maxlength="5" style="width:100%;padding:10px 14px;background:rgba(255,255,255,0.06);border:1px solid var(--border);border-radius:8px;color:#fff;">
@@ -3084,7 +3115,7 @@ function openProductModal(id) {
         </div>
 
         <div style="margin-bottom:12px;">
-          <div style="font-size:0.8rem;color:var(--text-muted);margin-bottom:6px;">Кошелёк для оплаты (сеть GRAM)</div>
+          <div style="font-size:0.8rem;color:var(--text-muted);margin-bottom:6px;">Кошелёк для оплаты (TON · GRAM)</div>
           <div style="display:flex;gap:8px;align-items:center;">
             <code id="payTonAddr" style="flex:1;min-width:0;word-break:break-all;font-size:0.8rem;background:rgba(255,255,255,0.06);padding:10px 12px;border-radius:10px;border:1px solid var(--border);">${escapeHtml(payAddr)}</code>
             <button type="button" class="btn btn-outline" id="copyTonAddrBtn" style="white-space:nowrap;padding:10px 12px;" title="Копировать">⧉</button>
@@ -3092,7 +3123,7 @@ function openProductModal(id) {
         </div>
 
         <div style="margin-bottom:12px;">
-          <div style="font-size:0.8rem;color:var(--text-muted);margin-bottom:6px;">Комментарий к переводу <span style="color:#f0a020;">(обязательно)</span></div>
+          <div style="font-size:0.8rem;color:var(--text-muted);margin-bottom:6px;">Обязательный MEMO</div>
           <div style="display:flex;gap:8px;align-items:center;">
             <code id="payMemoCode" style="flex:1;font-size:1rem;font-weight:700;letter-spacing:0.06em;background:rgba(255,255,255,0.06);padding:10px 12px;border-radius:10px;border:1px solid var(--border);color:#fff;">${escapeHtml(order.memo)}</code>
             <button type="button" class="btn btn-outline" id="copyMemoBtn" style="white-space:nowrap;padding:10px 12px;" title="Копировать">⧉</button>
@@ -3100,8 +3131,8 @@ function openProductModal(id) {
         </div>
 
         <div style="background:rgba(240,160,32,0.12);border:1px solid rgba(240,160,32,0.35);border-radius:12px;padding:12px 14px;margin-bottom:14px;font-size:0.85rem;line-height:1.45;color:#f5d9a0;">
-          <strong style="color:#f0a020;">⚠ Комментарий (MEMO) к переводу обязателен.</strong><br>
-          Отправляйте GRAM строго с этим комментарием — без него платёж может не зачислиться автоматически.
+          <strong style="color:#f0a020;">⚠ MEMO обязателен.</strong><br>
+          Без него платёж может не зачислиться автоматически.
         </div>
 
         <div id="payStatusBlock" style="text-align:center;padding:18px 12px;margin-bottom:12px;">
@@ -3110,7 +3141,7 @@ function openProductModal(id) {
             Ожидаем поступление GRAM
           </div>
           <div id="payStatusSub" style="margin-top:4px;font-size:0.8rem;color:var(--text-muted);opacity:0.85;">
-            Как только платёж придёт с этим комментарием, статус обновится
+            Статус обновится после получения платежа с этим MEMO
           </div>
         </div>
 
@@ -3163,7 +3194,7 @@ function openProductModal(id) {
           statusEl.innerHTML = `<span style="color:#2ecc71;font-weight:600;">Оплата получена</span>`;
         }
         if (statusSub) {
-          statusSub.textContent = `Получено ${formatTon(hit.valueTon)} GRAM. Продавцу нужно вручную отправить USDT в сети ${selectedNet} на указанный адрес. Для связи используйте поддержку.`;
+          statusSub.textContent = `Получено ${formatTon(hit.valueTon)} GRAM. Продавец отправит USDT вручную в сети ${selectedNet}.`;
         }
         const cancelBtn = document.getElementById('cancelPayBtn');
         if (cancelBtn) {
