@@ -146,10 +146,12 @@ db.exec(`
     created_at INTEGER NOT NULL,
     submitted_at INTEGER,
     verified_at INTEGER,
-    rejection_reason TEXT
+    rejection_reason TEXT,
+    payment_amount TEXT
   );
   CREATE INDEX IF NOT EXISTS idx_deposit_requests_user ON deposit_requests(user_id, created_at DESC);
   CREATE UNIQUE INDEX IF NOT EXISTS idx_deposit_tx_unique ON deposit_requests(network, tx_hash) WHERE tx_hash IS NOT NULL;
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_deposit_payment_amount_unique ON deposit_requests(network, asset, wallet_address, payment_amount) WHERE payment_amount IS NOT NULL;
   CREATE TABLE IF NOT EXISTS account_balances (
     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     asset TEXT NOT NULL,
@@ -172,6 +174,13 @@ db.exec(`
   CREATE TRIGGER IF NOT EXISTS balance_ledger_no_delete
     BEFORE DELETE ON balance_ledger BEGIN SELECT RAISE(ABORT, 'balance ledger is immutable'); END;
 `);
+
+// BERSERK_DEPOSIT_PAYMENT_AMOUNT_V1: migrate existing requests and reserve exact payment amounts.
+const depositColumnNames = new Set(db.prepare('PRAGMA table_info(deposit_requests)').all().map(column => column.name));
+if (!depositColumnNames.has('payment_amount')) {
+  db.exec('ALTER TABLE deposit_requests ADD COLUMN payment_amount TEXT');
+}
+db.prepare("UPDATE deposit_requests SET payment_amount=amount WHERE payment_amount IS NULL").run();
 
 // BERSERK_SESSION_MANAGEMENT_V1: extend sessions without deleting existing rows.
 const sessionColumnNames = new Set(db.prepare('PRAGMA table_info(sessions)').all().map(column => column.name));
@@ -878,6 +887,43 @@ function getTonAddress() {
 }
 const DEPOSIT_NETWORKS = ['SOL', 'ETH', 'BNB', 'TRX', 'TON', 'BASE'];
 const DEPOSIT_ASSETS = ['USDT', 'USDC', 'TON', 'SOL', 'ETH', 'BNB', 'TRX'];
+function depositAssetDecimals(network, asset) {
+  if (asset === 'TON' || asset === 'SOL') return 9;
+  if (asset === 'ETH' || asset === 'BNB') return 18;
+  if (asset === 'TRX') return 6;
+  if (asset === 'USDT' || asset === 'USDC') {
+    // Common deployed token precisions by network. The verifier must still validate the configured token contract/mint.
+    return network === 'BNB' ? 18 : 6;
+  }
+  throw Object.assign(new Error('Точность этого актива пока не настроена'), { status: 400 });
+}
+function decimalAmountToAtomic(value, decimals) {
+  const match = String(value).match(/^(0|[1-9][0-9]{0,11})(?:\\.([0-9]{1,18}))?$/);
+  if (!match || (match[2] || '').length > decimals) throw Object.assign(new Error('Сумма содержит слишком много знаков после запятой для этого актива'), { status: 400 });
+  const scale = 10n ** BigInt(decimals);
+  const fraction = (match[2] || '').padEnd(decimals, '0');
+  return BigInt(match[1]) * scale + BigInt(fraction || '0');
+}
+function atomicToDecimal(value, decimals) {
+  const scale = 10n ** BigInt(decimals);
+  const whole = value / scale;
+  const fraction = (value % scale).toString().padStart(decimals, '0').replace(/0+$/, '');
+  return fraction ? whole.toString() + '.' + fraction : whole.toString();
+}
+function createUniqueDepositPaymentAmount(network, asset, walletAddress, requestedAmount) {
+  const decimals = depositAssetDecimals(network, asset);
+  const baseAtomic = decimalAmountToAtomic(requestedAmount, decimals);
+  // Keep the random increment below 0.001 units while using the asset's exact atomic precision.
+  const randomUpperExclusive = decimals <= 6 ? 1000 : decimals <= 9 ? 1_000_000 : 1_000_000_000_000_000;
+  for (let attempt = 0; attempt < 64; attempt++) {
+    const increment = BigInt(crypto.randomInt(1, randomUpperExclusive));
+    const paymentAmount = atomicToDecimal(baseAtomic + increment, decimals);
+    const exists = db.prepare('SELECT 1 FROM deposit_requests WHERE network=? AND asset=? AND wallet_address=? AND payment_amount=? LIMIT 1')
+      .get(network, asset, walletAddress, paymentAmount);
+    if (!exists) return paymentAmount;
+  }
+  throw Object.assign(new Error('Не удалось подобрать свободную уникальную сумму. Попробуйте создать заявку ещё раз.'), { status: 409 });
+}
 function getDepositWallets() {
   const raw = db.prepare('SELECT value FROM settings WHERE key=?').get('depositWallets')?.value;
   if (!raw) return [{ network: 'TON', asset: 'TON', address: getTonAddress(), enabled: true }];
@@ -1147,7 +1193,7 @@ async function routeApi(req, res, url) {
   if (pathname === '/api/deposits' && method === 'GET') {
     requireAuth(user);
     checkRateLimit(req, 'deposits-list', 30, 60_000);
-    const rows = db.prepare(`SELECT id,network,asset,wallet_address AS address,amount,memo,status,tx_hash AS txHash,created_at AS createdAt,submitted_at AS submittedAt
+    const rows = db.prepare(`SELECT id,network,asset,wallet_address AS address,amount,payment_amount AS paymentAmount,memo,status,tx_hash AS txHash,created_at AS createdAt,submitted_at AS submittedAt
       FROM deposit_requests WHERE user_id=? ORDER BY created_at DESC LIMIT 50`).all(user.id);
     const balances = db.prepare('SELECT asset,amount_atomic AS amountAtomic,updated_at AS updatedAt FROM account_balances WHERE user_id=? ORDER BY asset').all(user.id);
     return sendJson(res, 200, { deposits: rows, balances });
@@ -1163,13 +1209,16 @@ async function routeApi(req, res, url) {
     if (!/^(?:0|[1-9][0-9]{0,11})(?:[.][0-9]{1,18})?$/.test(amount) || !/[1-9]/.test(amount)) return sendJson(res, 400, { error: 'Укажите корректную сумму' });
     const wallet = getDepositWallets().find(item => item.enabled && item.network === network && item.asset === asset);
     if (!wallet) return sendJson(res, 400, { error: 'Пополнение этим активом в выбранной сети сейчас недоступно' });
+    let paymentAmount;
+    try { paymentAmount = createUniqueDepositPaymentAmount(network, asset, wallet.address, amount); }
+    catch (error) { return sendJson(res, error.status || 400, { error: error.message || 'Не удалось рассчитать сумму к оплате' }); }
     const id = 'DEP-' + crypto.randomBytes(10).toString('hex').toUpperCase();
     const memo = ['TON','SOL'].includes(network) ? 'BM-' + crypto.randomBytes(9).toString('hex').toUpperCase() : null;
     const createdAt = Date.now();
-    db.prepare(`INSERT INTO deposit_requests(id,user_id,network,asset,wallet_address,amount,memo,status,created_at)
-      VALUES(?,?,?,?,?,?,?,'awaiting_payment',?)`).run(id, user.id, network, asset, wallet.address, amount, memo, createdAt);
+    db.prepare(`INSERT INTO deposit_requests(id,user_id,network,asset,wallet_address,amount,payment_amount,memo,status,created_at)
+      VALUES(?,?,?,?,?,?,?,?,'awaiting_payment',?)`).run(id, user.id, network, asset, wallet.address, amount, paymentAmount, memo, createdAt);
     logSecurityEvent(req, user.id, 'deposit_request_created', { depositId: id, network, asset });
-    return sendJson(res, 201, { deposit: { id, network, asset, address: wallet.address, amount, memo, status: 'awaiting_payment', createdAt },
+    return sendJson(res, 201, { deposit: { id, network, asset, address: wallet.address, amount, paymentAmount, memo, status: 'awaiting_payment', createdAt },
       verification: 'Транзакция не проверена. Баланс не пополнен.' });
   }
   const depositTxMatch = pathname.match(new RegExp('^/api/deposits/([A-Za-z0-9-]+)/transaction$'));
