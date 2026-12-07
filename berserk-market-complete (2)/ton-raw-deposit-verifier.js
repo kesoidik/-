@@ -51,6 +51,13 @@ function successfulOrdinaryTransaction(transaction) {
     && action?.success === true;
 }
 
+function decimalToAtomic(value, decimals = 9) {
+  const match = String(value).match(/^(0|[1-9][0-9]{0,11})(?:\\.([0-9]{1,9}))?$/);
+  if (!match) throw new Error('invalid decimal amount');
+  const fraction = (match[2] || '').padEnd(decimals, '0');
+  return BigInt(match[1]) * (10n ** BigInt(decimals)) + BigInt(fraction || '0');
+}
+
 function verifyNativeGramTrace(trace, deposit, canonicalizeAddress) {
   const traceState = trace?.trace_state || trace?.trace_info?.trace_state;
   const pendingMessages = trace?.trace_info?.pending_messages ?? trace?.pending_messages ?? 0;
@@ -73,7 +80,7 @@ function verifyNativeGramTrace(trace, deposit, canonicalizeAddress) {
   let amountAtomic;
   let minTime;
   try {
-    amountAtomic = BigInt(String(deposit.payment_amount || deposit.amount));
+    amountAtomic = decimalToAtomic(deposit.payment_amount || deposit.amount, 9);
     minTime = Math.floor(Number(deposit.created_at) / 1000) - 60;
     if (amountAtomic <= 0n || !Number.isFinite(minTime)) throw new Error('invalid deposit');
   } catch {
@@ -138,4 +145,4 @@ function verifyNativeGramTrace(trace, deposit, canonicalizeAddress) {
   return { verified: false, reason: 'matching_successful_transfer_not_found' };
 }
 
-module.exports = { tonHashToHex, decodeTonTextComment, successfulOrdinaryTransaction, verifyNativeGramTrace };
+module.exports = { tonHashToHex, decodeTonTextComment, successfulOrdinaryTransaction, decimalToAtomic, verifyNativeGramTrace };
