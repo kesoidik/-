@@ -201,18 +201,19 @@ const evmBlockHash = '0x' + '3'.repeat(64);
 const evmTransferTopic = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
 
 function evmFixture(asset = 'ETH') {
+  const native = ['ETH','BNB'].includes(asset);
   const deposit = {
     network: 'ETH', asset, wallet_address: evmOwner, tx_hash: evmHash,
-    amount: asset === 'ETH' ? '1' : '2.5',
-    payment_amount: asset === 'ETH' ? '1' : '2.5',
+    amount: native ? '1' : '2.5',
+    payment_amount: native ? '1' : '2.5',
     created_at: 1700000000000,
-    ...(asset === 'ETH' ? {} : { token_address: evmToken, asset_decimals: 6 })
+    ...(!native ? { token_address: evmToken, asset_decimals: 6 } : {})
   };
   const transaction = {
     hash: '0x' + evmHash,
-    to: asset === 'ETH' ? evmOwner : evmToken,
-    input: asset === 'ETH' ? '0x' : '0xa9059cbb',
-    value: asset === 'ETH' ? '0xde0b6b3a7640000' : '0x0',
+    to: native ? evmOwner : evmToken,
+    input: native ? '0x' : '0xa9059cbb',
+    value: native ? '0xde0b6b3a7640000' : '0x0',
     blockNumber: '0x100',
     blockHash: evmBlockHash
   };
@@ -221,7 +222,7 @@ function evmFixture(asset = 'ETH') {
     blockNumber: '0x100',
     blockHash: evmBlockHash,
     status: '0x1',
-    logs: asset === 'ETH' ? [] : [{
+    logs: native ? [] : [{
       address: evmToken,
       removed: false,
       topics: [
