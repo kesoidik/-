@@ -1518,7 +1518,7 @@ function cleanDepositWallets(raw) {
     if (!DEPOSIT_NETWORKS.includes(network)) throw Object.assign(new Error('Неизвестная сеть в адресе №' + (index + 1)), { status: 400 });
     if (!DEPOSIT_ASSETS.includes(asset)) throw Object.assign(new Error('Неизвестный актив в адресе №' + (index + 1)), { status: 400 });
     if (!validateWallet(address, network)) throw Object.assign(new Error('Некорректный адрес ' + network + ' в записи №' + (index + 1)), { status: 400 });
-    if (['USDT','USDC'].includes(asset) && !isValidDepositWalletConfig(network, asset, { tokenAddress, decimals: assetDecimals })) {
+    if (['USDT','USDC'].includes(asset) && !isValidDepositWalletConfig(network, asset, { address, tokenAddress, decimals: assetDecimals })) {
       throw Object.assign(new Error('Для ' + network + ' укажите корректный token contract / mint и точную decimals (0–18) в записи №' + (index + 1)), { status: 400 });
     }
     if (!['USDT','USDC'].includes(asset) && !isValidDepositWalletConfig(network, asset, { tokenAddress, decimals: assetDecimals })) {
