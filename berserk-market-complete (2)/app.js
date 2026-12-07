@@ -2649,7 +2649,7 @@ function renderTonOrderPayment(order, orderTitle, receiveDescription) {
       <div style="margin-top:6px;color:var(--text-muted);font-size:0.82rem;word-break:break-word;">${escapeHtml(receiveDescription)}</div>
     </div>
     <div style="margin-bottom:12px;">
-      <div style="font-size:0.8rem;color:var(--text-muted);margin-bottom:6px;">Адрес оплаты (сеть GRAM)</div>
+      <div style="font-size:0.8rem;color:var(--text-muted);margin-bottom:6px;">Адрес оплаты (TON · GRAM)</div>
       <div style="display:flex;gap:8px;align-items:center;">
         <code id="payTonAddr" style="flex:1;min-width:0;word-break:break-all;font-size:0.8rem;background:rgba(255,255,255,0.06);padding:10px 12px;border-radius:10px;border:1px solid var(--border);">${escapeHtml(getTonAddress())}</code>
         <button type="button" class="btn btn-outline" id="copyTonAddrBtn" style="white-space:nowrap;padding:10px 12px;">Копировать</button>
@@ -3115,7 +3115,7 @@ function openProductModal(id) {
         </div>
 
         <div style="margin-bottom:12px;">
-          <div style="font-size:0.8rem;color:var(--text-muted);margin-bottom:6px;">Кошелёк для оплаты (сеть GRAM)</div>
+          <div style="font-size:0.8rem;color:var(--text-muted);margin-bottom:6px;">Кошелёк для оплаты (TON · GRAM)</div>
           <div style="display:flex;gap:8px;align-items:center;">
             <code id="payTonAddr" style="flex:1;min-width:0;word-break:break-all;font-size:0.8rem;background:rgba(255,255,255,0.06);padding:10px 12px;border-radius:10px;border:1px solid var(--border);">${escapeHtml(payAddr)}</code>
             <button type="button" class="btn btn-outline" id="copyTonAddrBtn" style="white-space:nowrap;padding:10px 12px;" title="Копировать">⧉</button>
