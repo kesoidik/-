@@ -645,6 +645,7 @@ async function loadMoreUserDeposits() {
   button.disabled = true;
   try {
     const query = new URLSearchParams({ limit: '50', before: JSON.stringify(userDepositsBefore) });
+    appendDepositFilters(query, 'userDeposit');
     const data = await apiRequest('/api/deposits?' + query.toString());
     const html = (data.deposits || []).map(d => `<article style="padding:12px;border:1px solid var(--border);border-radius:9px;background:rgba(0,0,0,.12);"><strong>${escapeHtml(d.asset)} · ${escapeHtml(d.network)} — ${escapeHtml(d.paymentAmount || d.amount)} к оплате</strong><span style="margin-left:8px;color:var(--text-muted);font-size:.8rem;">${escapeHtml(depositStatusLabel(d.status))}</span>${d.txHash ? '<p><code style="overflow-wrap:anywhere;">'+escapeHtml(d.txHash)+'</code></p>' : ''}</article>`).join('');
     list.insertAdjacentHTML('beforeend', html);
@@ -660,7 +661,9 @@ async function loadDepositPanel() {
   if (!currentUser || !status || !list) return;
   try {
     userDepositsBefore = null;
-    const [config, data] = await Promise.all([apiRequest('/api/settings'), apiRequest('/api/deposits')]);
+    const historyQuery = new URLSearchParams({ limit: '50' });
+    appendDepositFilters(historyQuery, 'userDeposit');
+    const [config, data] = await Promise.all([apiRequest('/api/settings'), apiRequest('/api/deposits?' + historyQuery.toString())]);
     const wallets = (Array.isArray(config.depositWallets) ? config.depositWallets : []).filter(w => w.enabled);
     const assetSelect = document.getElementById('depositAssetSelect');
     const networkSelect = document.getElementById('depositNetworkSelect');
@@ -725,6 +728,7 @@ async function submitDepositHash(id, button) {
 function setupAccount() {
   document.getElementById('depositCreateBtn')?.addEventListener('click', createDepositRequest);
   document.getElementById('depositHistoryMoreBtn')?.addEventListener('click', loadMoreUserDeposits);
+  ['userDepositPeriod','userDepositState','userDepositNetwork'].forEach(id => document.getElementById(id)?.addEventListener('change', loadDepositPanel));
   document.getElementById('depositAssetSelect')?.addEventListener('change', loadDepositPanel);
   document.getElementById('depositNetworkSelect')?.addEventListener('change', () => {});
   document.getElementById('depositRequestsList')?.addEventListener('click', event => {
@@ -1640,6 +1644,7 @@ function setupAdmin() {
   document.getElementById('refreshAdminAuditBtn')?.addEventListener('click', () => loadAdminAudit(true));
   document.getElementById('refreshAdminDepositsBtn')?.addEventListener('click', () => loadAdminDeposits(true));
   document.getElementById('adminDepositsMoreBtn')?.addEventListener('click', () => loadAdminDeposits(false));
+  ['adminDepositPeriod','adminDepositState','adminDepositNetwork'].forEach(id => document.getElementById(id)?.addEventListener('change', () => loadAdminDeposits(true)));
   document.getElementById('adminAuditMoreBtn')?.addEventListener('click', () => loadAdminAudit(false));
   document.getElementById('adminGoAccountBtn')?.addEventListener('click', () => navigateTo('account'));
   document.getElementById('logoutBtn').addEventListener('click', logout);
@@ -1831,6 +1836,27 @@ async function handleAdminUserAction(event) {
 
 let adminAuditBefore = null;
 let adminDepositsBefore = null;
+function depositHistoryRange(period) {
+  const now = new Date();
+  const start = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  if (period === 'today') return { from: start.getTime() };
+  if (period === 'yesterday') return { from: start.getTime() - 86400000, to: start.getTime() };
+  if (period === 'week') {
+    const day = (start.getDay() + 6) % 7;
+    start.setDate(start.getDate() - day);
+    return { from: start.getTime() };
+  }
+  if (period === 'month') return { from: new Date(now.getFullYear(), now.getMonth(), 1).getTime() };
+  return {};
+}
+function appendDepositFilters(query, prefix) {
+  const period = document.getElementById(prefix + 'Period')?.value || 'all';
+  const range = depositHistoryRange(period);
+  if (range.from) query.set('from', String(range.from));
+  if (range.to) query.set('to', String(range.to));
+  document.getElementById(prefix + 'State')?.selectedOptions && [...document.getElementById(prefix + 'State').selectedOptions].forEach(o => query.append('state', o.value));
+  document.getElementById(prefix + 'Network')?.selectedOptions && [...document.getElementById(prefix + 'Network').selectedOptions].forEach(o => query.append('network', o.value));
+}
 async function loadAdminDeposits(reset = true) {
   const status = document.getElementById('adminDepositsStatus');
   const body = document.getElementById('adminDepositsTableBody');
@@ -1840,6 +1866,7 @@ async function loadAdminDeposits(reset = true) {
   status.textContent = 'Загрузка истории пополнений…';
   try {
     const query = new URLSearchParams({ limit: '50' });
+    appendDepositFilters(query, 'adminDeposit');
     if (adminDepositsBefore) query.set('before', JSON.stringify(adminDepositsBefore));
     const result = await apiRequest('/api/admin/deposits?' + query.toString());
     const deposits = Array.isArray(result.deposits) ? result.deposits : [];
