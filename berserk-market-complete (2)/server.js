@@ -976,6 +976,20 @@ function canonicalTonAddress(value) {
   const workchain = bytes[1] > 127 ? bytes[1] - 256 : bytes[1];
   return workchain + ':' + bytes.subarray(2, 34).toString('hex');
 }
+function tonHashToHex(value) {
+  const raw = String(value || '').trim();
+  if (/^[a-f0-9]{64}$/i.test(raw)) return raw.toLowerCase();
+  try { return normalizeDepositTxHash('TON', raw); } catch { return ''; }
+}
+function flattenTonTraceActions(actions, out = []) {
+  if (!Array.isArray(actions)) return out;
+  for (const action of actions) {
+    if (!action || typeof action !== 'object') continue;
+    out.push(action);
+    if (Array.isArray(action.children)) flattenTonTraceActions(action.children, out);
+  }
+  return out;
+}
 async function verifyTonNativeDeposit(depositId, userId) {
   const deposit = db.prepare(`SELECT id,user_id,network,asset,wallet_address,amount,payment_amount,memo,status,tx_hash,created_at
     FROM deposit_requests WHERE id=? AND user_id=?`).get(depositId, userId);
@@ -984,7 +998,7 @@ async function verifyTonNativeDeposit(depositId, userId) {
   if (deposit.status !== 'pending_verification' || !deposit.tx_hash) {
     throw Object.assign(new Error('Заявка ещё не ожидает проверки транзакции'), { status: 409 });
   }
-  // This first verifier intentionally supports only native TON. Jettons and other chains
+  // This verifier intentionally supports only native TON. Jettons and other chains
   // remain pending until their exact token contract/mint and provider-specific checks exist.
   if (deposit.network !== 'TON' || deposit.asset !== 'TON') {
     return { verified: false, credited: false, status: 'pending_verification', message: 'Автопроверка для этой пары сети и актива ещё не подключена.' };
@@ -993,31 +1007,45 @@ async function verifyTonNativeDeposit(depositId, userId) {
   if (!expectedAddress || !deposit.memo) {
     return { verified: false, credited: false, status: 'pending_verification', message: 'Для этой заявки не хватает проверяемых данных TON.' };
   }
-  const endpoint = `https://tonapi.io/v2/blockchain/accounts/${encodeURIComponent(deposit.wallet_address)}/transactions?limit=100`;
-  const response = await fetch(endpoint, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(12000) });
+  // A TON transfer creates a trace with multiple account transactions. Querying
+  // only the recipient account history and comparing one tx hash can miss the
+  // sender-side hash submitted by common wallets. TonAPI resolves any tx hash in
+  // the trace, allowing us to validate the actual transfer action and finality.
+  const endpoint = `https://tonapi.io/v2/traces/${encodeURIComponent(deposit.tx_hash)}`;
+  const headers = { Accept: 'application/json' };
+  if (process.env.TONAPI_TOKEN) headers.Authorization = 'Bearer ' + process.env.TONAPI_TOKEN;
+  const response = await fetch(endpoint, { headers, signal: AbortSignal.timeout(12000) });
+  if (response.status === 404) {
+    return { verified: false, credited: false, status: 'pending_verification', message: 'Транзакция пока не найдена в TON. Зачисления нет; повторите проверку позже.' };
+  }
   if (!response.ok) throw Object.assign(new Error(`Провайдер TON вернул HTTP ${response.status}`), { status: 502 });
   const payload = await response.json();
-  const transactions = Array.isArray(payload.transactions) ? payload.transactions : (Array.isArray(payload) ? payload : []);
+  const trace = payload?.trace || payload;
+  if (!trace || typeof trace !== 'object' || trace.trace_state !== 'complete' || trace.is_incomplete === true) {
+    return { verified: false, credited: false, status: 'pending_verification', message: 'Цепочка TON ещё не завершена. Средства пока не зачислены.' };
+  }
+  const submittedHash = tonHashToHex(deposit.tx_hash);
+  const transactions = trace.transactions && typeof trace.transactions === 'object' ? trace.transactions : {};
+  const traceHasSubmittedHash = Object.keys(transactions).some(hash => tonHashToHex(hash) === submittedHash)
+    || (Array.isArray(trace.transactions_order) && trace.transactions_order.some(hash => tonHashToHex(hash) === submittedHash));
+  if (!submittedHash || !traceHasSubmittedHash) {
+    return { verified: false, credited: false, status: 'pending_verification', message: 'Хэш не удалось сопоставить с транзакцией в подтверждённой цепочке TON. Зачисления нет.' };
+  }
   const expectedAmount = decimalAmountToAtomic(String(deposit.payment_amount || deposit.amount), 9);
   const minTime = Math.floor(Number(deposit.created_at) / 1000) - 60;
-  let matched = null;
-  for (const tx of transactions) {
-    const inMsg = tx.in_msg || tx.inMsg;
-    if (!inMsg || tx.success !== true || tx.aborted === true || inMsg.bounced === true) continue;
-    if (Number(tx.utime || tx.now || 0) < minTime) continue;
-    let candidateHash;
-    try { candidateHash = normalizeDepositTxHash('TON', tx.hash || tx.transaction_id?.hash); } catch { continue; }
-    if (candidateHash !== deposit.tx_hash) continue;
-    if (canonicalTonAddress(inMsg.destination || '') !== expectedAddress) continue;
-    let value;
-    try { value = BigInt(inMsg.value || inMsg.amount || '0'); } catch { continue; }
-    if (value !== expectedAmount) continue;
-    if (String(extractComment(inMsg) || '').trim() !== String(deposit.memo).trim()) continue;
-    matched = tx;
-    break;
-  }
+  const actions = flattenTonTraceActions(trace.actions);
+  const matched = actions.find(action => {
+    if (action.type !== 'ton_transfer' || action.success !== true || action.finality !== 'finalized') return false;
+    const details = action.details || {};
+    if (canonicalTonAddress(details.destination || '') !== expectedAddress) return false;
+    if (String(details.value || '') !== expectedAmount.toString()) return false;
+    if (String(details.comment || '').trim() !== String(deposit.memo).trim()) return false;
+    if (Number(action.start_utime || action.end_utime || trace.start_utime || 0) < minTime) return false;
+    const actionHashes = Array.isArray(action.transactions) ? action.transactions : [];
+    return actionHashes.some(hash => tonHashToHex(hash) === submittedHash);
+  });
   if (!matched) {
-    return { verified: false, credited: false, status: 'pending_verification', message: 'Транзакция пока не найдена или её данные не совпали. Зачисления нет; можно повторить проверку позже.' };
+    return { verified: false, credited: false, status: 'pending_verification', message: 'В подтверждённой цепочке TON не найден перевод с точным адресом, суммой и memo этой заявки. Зачисления нет.' };
   }
   db.exec('BEGIN IMMEDIATE;');
   try {
