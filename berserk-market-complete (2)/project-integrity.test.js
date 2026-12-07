@@ -12,7 +12,7 @@ test('server and browser application parse as JavaScript', () => {
 test('HTML loads frontend assets and has unique static IDs', () => {
   const html = read('index.html');
   assert.ok(html.includes('<html lang="ru">'));
-  assert.ok(html.includes('src="app.js?v=20261207-audit-fixes"'), 'frontend script cache version must match current release');
+  assert.ok(html.includes('src="app.js?v=20261207-account-sections"'), 'frontend script cache version must match current release');
   assert.ok(html.includes('href="style.css'));
   const ids = [...html.matchAll(/id="([^"]+)"/g)].map(match => match[1]);
   for (const id of ['depositAssetSelect','depositNetworkSelect','accountDepositBalances','cryptoExchangeSettings']) assert.ok(ids.includes(id), 'missing HTML id ' + id);
@@ -62,4 +62,21 @@ test('native deposit wallets are validated with their recipient address for ever
   })));
   assert.equal(cleaned.length, pairs.length);
   assert.deepEqual(calls, pairs.map(([network, asset]) => network + ':' + asset));
+});
+
+test('account dashboard is organized into accessible independent sections', () => {
+  const html = read('index.html');
+  const app = read('app.js');
+  const expected = ['overview','deposits','profile','security','sessions','activity','orders'];
+  const panels = [...html.matchAll(/data-account-panel="([^"]+)"/g)].map(match => match[1]);
+  const nav = [...html.matchAll(/class="account-nav-button[^"]*" data-account-tab="([^"]+)"/g)].map(match => match[1]);
+  assert.deepEqual(panels, expected, 'account panels must remain in the agreed order');
+  assert.deepEqual(nav, expected, 'every account panel must have one sidebar navigation item');
+  assert.ok(html.includes('class="account-workspace"'), 'account layout must use the section workspace');
+  assert.ok(html.includes('class="account-sidebar"'), 'account sidebar must be present');
+  assert.ok(html.includes('data-account-tab="deposits"'), 'overview shortcuts must open their target section');
+  assert.ok(html.includes('id="accountSessionsPanel"'), 'sessions must have a separate panel');
+  assert.ok(html.includes('id="accountActivityPanel"'), 'security history must have a separate panel');
+  assert.ok(app.includes('function setAccountTab(tab)'), 'account tab switching handler must exist');
+  assert.ok(app.includes("setAccountTab(currentUser ? activeAccountTab : 'overview')"), 'account navigation must initialize on login');
 });
