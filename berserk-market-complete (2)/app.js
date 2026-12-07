@@ -1702,18 +1702,34 @@ function setupAdmin() {
     });
   }
 
+  const syncDepositTokenConfig = () => {
+    const network = document.getElementById('depositWalletNetwork')?.value || '';
+    const asset = document.getElementById('depositWalletAsset')?.value || '';
+    const box = document.getElementById('depositTokenConfig');
+    if (box) box.style.display = network === 'TON' && ['USDT','USDC'].includes(asset) ? 'grid' : 'none';
+  };
+  document.getElementById('depositWalletNetwork')?.addEventListener('change', syncDepositTokenConfig);
+  document.getElementById('depositWalletAsset')?.addEventListener('change', syncDepositTokenConfig);
+  syncDepositTokenConfig();
   renderDepositWallets();
   document.getElementById('addDepositWalletBtn')?.addEventListener('click', () => {
     const network = document.getElementById('depositWalletNetwork')?.value || '';
     const asset = document.getElementById('depositWalletAsset')?.value || '';
     const address = (document.getElementById('depositWalletAddress')?.value || '').trim();
+    const tokenAddress = (document.getElementById('depositWalletTokenAddress')?.value || '').trim();
+    const decimals = Number(document.getElementById('depositWalletDecimals')?.value);
     if (!isValidAddressForNetwork(address, network)) { showToast('Адрес не соответствует выбранной сети: ' + networkAddressHint(network), 'error'); return; }
+    if (network === 'TON' && ['USDT','USDC'].includes(asset)) {
+      if (!isValidAddressForNetwork(tokenAddress, 'TON')) { showToast('Укажите корректный адрес Jetton master-контракта TON', 'error'); return; }
+      if (!Number.isInteger(decimals) || decimals < 0 || decimals > 18) { showToast('Decimals должны быть целым числом от 0 до 18', 'error'); return; }
+    }
     const wallets = settings.depositWallets || [];
     if (wallets.some(item => item.network === network && item.asset === asset)) { showToast('Для этого актива и сети адрес уже добавлен', 'error'); return; }
     if (wallets.length >= 30) { showToast('Можно добавить не более 30 адресов', 'error'); return; }
-    wallets.push({ network, asset, address, enabled: true });
+    wallets.push({ network, asset, address, ...(tokenAddress && network === 'TON' && ['USDT','USDC'].includes(asset) ? { tokenAddress, decimals } : {}), enabled: true });
     settings.depositWallets = wallets;
     document.getElementById('depositWalletAddress').value = '';
+    if (document.getElementById('depositWalletTokenAddress')) document.getElementById('depositWalletTokenAddress').value = '';
     renderDepositWallets();
   });
   document.getElementById('depositWalletList')?.addEventListener('click', event => {
@@ -1771,7 +1787,7 @@ function renderDepositWallets() {
   const networkNames = { TON: 'TON', SOL: 'Solana', TRX: 'TRON', ETH: 'Ethereum', BNB: 'BNB Smart Chain', BASE: 'Base' };
   container.innerHTML = wallets.map((wallet, index) => '<div style="display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:10px;align-items:center;padding:10px;border:1px solid var(--border);border-radius:8px;">' +
     '<input type="checkbox" data-wallet-enabled="' + index + '"' + (wallet.enabled !== false ? ' checked' : '') + ' aria-label="Включить адрес">' +
-    '<div style="min-width:0;"><strong>' + escapeHtml(wallet.asset) + ' · ' + escapeHtml(networkNames[wallet.network] || wallet.network) + '</strong><div style="font-family:monospace;font-size:.76rem;overflow-wrap:anywhere;color:var(--text-muted);">' + escapeHtml(wallet.address) + '</div></div>' +
+    '<div style="min-width:0;"><strong>' + escapeHtml(wallet.asset) + ' · ' + escapeHtml(networkNames[wallet.network] || wallet.network) + '</strong><div style="font-family:monospace;font-size:.76rem;overflow-wrap:anywhere;color:var(--text-muted);">' + escapeHtml(wallet.address) + '</div>' + (wallet.tokenAddress ? '<div style="font-size:.75rem;color:var(--text-muted);overflow-wrap:anywhere;">Master: ' + escapeHtml(wallet.tokenAddress) + ' · decimals: ' + escapeHtml(wallet.decimals) + '</div>' : (wallet.network === 'TON' && ['USDT','USDC'].includes(wallet.asset) ? '<div style="font-size:.75rem;color:var(--danger);">Не задан Jetton master-контракт</div>' : '')) + '</div>' +
     '<button type="button" class="btn btn-outline" data-wallet-remove="' + index + '" style="padding:5px 9px;">Удалить</button></div>').join('');
 }
 
