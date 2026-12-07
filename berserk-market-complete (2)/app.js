@@ -1882,7 +1882,7 @@ async function loadAdminDeposits(reset = true) {
     if (adminDepositsBefore) query.set('before', JSON.stringify(adminDepositsBefore));
     const result = await apiRequest('/api/admin/deposits?' + query.toString());
     const deposits = Array.isArray(result.deposits) ? result.deposits : [];
-    const rows = deposits.map(d => '<tr><td>' + escapeHtml(formatSecurityDate(d.createdAt)) + '</td><td>#' + Number(d.userId) + (d.email ? '<div style="color:var(--text-muted);font-size:.8rem;">' + escapeHtml(d.email) + '</div>' : '') + '</td><td>' + escapeHtml(d.asset) + '</td><td>' + escapeHtml(d.network) + '</td><td>' + escapeHtml(d.paymentAmount || d.amount) + '</td><td>' + escapeHtml(d.status) + '</td><td style="max-width:180px;overflow-wrap:anywhere;">' + escapeHtml(d.txHash || '—') + '</td></tr>').join('');
+    const rows = deposits.map(d => '<tr><td>' + escapeHtml(formatSecurityDate(d.createdAt)) + '</td><td>#' + Number(d.userId) + (d.email ? '<div style="color:var(--text-muted);font-size:.8rem;">' + escapeHtml(d.email) + '</div>' : '') + '</td><td>' + escapeHtml(d.asset) + '</td><td>' + escapeHtml(d.network) + '</td><td>' + escapeHtml(d.paymentAmount || d.amount) + '</td><td>' + escapeHtml(depositStatusLabel(d.status)) + '</td><td style="max-width:180px;overflow-wrap:anywhere;">' + escapeHtml(d.txHash || '—') + '</td></tr>').join('');
     body.insertAdjacentHTML('beforeend', rows);
     adminDepositsBefore = result.nextBefore || null;
     more.style.display = adminDepositsBefore ? '' : 'none';
