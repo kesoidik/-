@@ -28,12 +28,12 @@ function randomIncrementAtomic(decimals) {
 
 function normalizeDecimalInput(value) {
   const raw = String(value ?? '').trim();
-  const match = raw.match(/^([+-]?)(\\d*)(?:\\.(\\d*))?(?:e([+-]?\\d+))?$/i);
+  const match = raw.match(/^([+-]?)(\d*)(?:\.(\d*))?(?:e([+-]?\d+))?$/i);
   if (!match || (!match[2] && !match[3])) return raw;
   const exponent = Number(match[4] || 0);
   if (!Number.isSafeInteger(exponent) || Math.abs(exponent) > 36) return raw;
   const sign = match[1] === '-' ? '-' : '';
-  const integer = (match[2] || '0').replace(/^0+(?=\\d)/, '') || '0';
+  const integer = (match[2] || '0').replace(/^0+(?=\d)/, '') || '0';
   const fraction = match[3] || '';
   const digits = integer + fraction;
   const point = integer.length + exponent;
