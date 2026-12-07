@@ -196,6 +196,133 @@ function verifyJettonNotificationTrace(trace, deposit, jettonWalletAddress, cano
   return { verified: false, reason: 'matching_jetton_notification_not_found' };
 }
 
+const SOLANA_MEMO_PROGRAM_ID = 'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr';
+const SOLANA_TOKEN_PROGRAM_ID = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
+
+function decodeBase58Utf8(value) {
+  const alphabet = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+  const raw = String(value || '');
+  if (!raw || raw.length > 2000) return null;
+  let number = 0n;
+  for (const character of raw) {
+    const digit = alphabet.indexOf(character);
+    if (digit < 0) return null;
+    number = number * 58n + BigInt(digit);
+  }
+  const bytes = [];
+  while (number > 0n) {
+    bytes.push(Number(number & 255n));
+    number >>= 8n;
+  }
+  bytes.reverse();
+  let leadingZeroes = 0;
+  while (leadingZeroes < raw.length && raw[leadingZeroes] === '1') leadingZeroes++;
+  return Buffer.concat([Buffer.alloc(leadingZeroes), Buffer.from(bytes)]).toString('utf8');
+}
+
+function solanaMemoMatches(instructions, expectedMemo) {
+  if (!Array.isArray(instructions) || !expectedMemo) return false;
+  return instructions.some(instruction => {
+    if (instruction?.programId !== SOLANA_MEMO_PROGRAM_ID) return false;
+    const parsed = instruction.parsed;
+    const memo = typeof parsed === 'string'
+      ? parsed
+      : typeof instruction.data === 'string' ? decodeBase58Utf8(instruction.data) : null;
+    return memo === String(expectedMemo);
+  });
+}
+
+function verifySolanaTransaction(statusResult, transactionResult, deposit) {
+  const signatureStatus = statusResult?.value?.[0];
+  if (!signatureStatus || signatureStatus.confirmationStatus !== 'finalized' || signatureStatus.err !== null) {
+    return { verified: false, reason: 'signature_not_finalized' };
+  }
+  if (!transactionResult || transactionResult.meta?.err !== null) {
+    return { verified: false, reason: 'transaction_failed_or_missing' };
+  }
+  const signatures = transactionResult.transaction?.signatures;
+  if (!Array.isArray(signatures) || !signatures.includes(String(deposit?.tx_hash || ''))) {
+    return { verified: false, reason: 'signature_mismatch' };
+  }
+  const blockTime = Number(transactionResult.blockTime);
+  const minTime = Math.floor(Number(deposit?.created_at) / 1000) - 60;
+  if (!Number.isFinite(blockTime) || !Number.isFinite(minTime) || blockTime < minTime) {
+    return { verified: false, reason: 'transaction_time_invalid' };
+  }
+  const message = transactionResult.transaction?.message;
+  const instructions = message?.instructions;
+  if (!solanaMemoMatches(instructions, deposit.memo)) {
+    return { verified: false, reason: 'memo_mismatch' };
+  }
+
+  let expectedAmount;
+  try {
+    const decimals = deposit.asset === 'SOL' ? 9 : Number(deposit.asset_decimals);
+    if (!Number.isInteger(decimals) || decimals < 0 || decimals > 18) throw new Error('invalid decimals');
+    expectedAmount = decimalToAtomic(deposit.payment_amount || deposit.amount, decimals);
+    if (expectedAmount <= 0n) throw new Error('invalid amount');
+  } catch {
+    return { verified: false, reason: 'amount_invalid' };
+  }
+
+  if (deposit.network !== 'SOL') return { verified: false, reason: 'unsupported_network' };
+  if (deposit.asset === 'SOL') {
+    const matchingTransfer = instructions.some(instruction => {
+      if (instruction?.program !== 'system' || instruction?.parsed?.type !== 'transfer') return false;
+      const info = instruction.parsed.info || {};
+      try {
+        return info.destination === deposit.wallet_address
+          && BigInt(String(info.lamports)) === expectedAmount;
+      } catch {
+        return false;
+      }
+    });
+    return matchingTransfer
+      ? { verified: true, amountAtomic: expectedAmount.toString(), asset: 'SOL' }
+      : { verified: false, reason: 'native_transfer_mismatch' };
+  }
+
+  if (!['USDT','USDC'].includes(deposit.asset)
+      || typeof deposit.token_address !== 'string' || !deposit.token_address) {
+    return { verified: false, reason: 'unsupported_asset' };
+  }
+  const accountKeys = Array.isArray(message?.accountKeys)
+    ? message.accountKeys.map(key => typeof key === 'string' ? key : key?.pubkey)
+    : [];
+  const preBalances = Array.isArray(transactionResult.meta?.preTokenBalances) ? transactionResult.meta.preTokenBalances : [];
+  const postBalances = Array.isArray(transactionResult.meta?.postTokenBalances) ? transactionResult.meta.postTokenBalances : [];
+
+  const matchingTokenTransfer = instructions.some(instruction => {
+    if (instruction?.program !== 'spl-token' || instruction?.programId !== SOLANA_TOKEN_PROGRAM_ID
+        || !['transfer','transferChecked'].includes(instruction?.parsed?.type)) return false;
+    const info = instruction.parsed.info || {};
+    const amountText = info.amount ?? info.tokenAmount?.amount;
+    if (String(info.mint || deposit.token_address) !== deposit.token_address
+        || String(amountText ?? '') !== expectedAmount.toString()
+        || (info.tokenAmount?.decimals !== undefined && Number(info.tokenAmount.decimals) !== Number(deposit.asset_decimals))) {
+      return false;
+    }
+    const destinationIndex = accountKeys.indexOf(info.destination);
+    if (destinationIndex < 0) return false;
+    const post = postBalances.find(balance => Number(balance.accountIndex) === destinationIndex
+      && balance.mint === deposit.token_address && balance.owner === deposit.wallet_address);
+    if (!post || Number(post.uiTokenAmount?.decimals) !== Number(deposit.asset_decimals)) return false;
+    const pre = preBalances.find(balance => Number(balance.accountIndex) === destinationIndex
+      && balance.mint === deposit.token_address && balance.owner === deposit.wallet_address);
+    try {
+      const before = BigInt(String(pre?.uiTokenAmount?.amount || '0'));
+      const after = BigInt(String(post.uiTokenAmount?.amount));
+      return after - before === expectedAmount;
+    } catch {
+      return false;
+    }
+  });
+
+  return matchingTokenTransfer
+    ? { verified: true, amountAtomic: expectedAmount.toString(), asset: deposit.asset }
+    : { verified: false, reason: 'spl_token_transfer_mismatch' };
+}
+
 function accountAddress(transaction) {
   const candidates = [
     transaction?.account,
@@ -313,4 +440,4 @@ function verifyNativeGramTrace(trace, deposit, canonicalizeAddress) {
   return { verified: false, reason: 'matching_successful_transfer_not_found' };
 }
 
-module.exports = { tonHashToHex, decodeTonTextComment, decodeJettonTransferNotification, decodeTonStackAddress, traceHasMessagePath, verifyJettonNotificationTrace, successfulOrdinaryTransaction, decimalToAtomic, verifyNativeGramTrace };
+module.exports = { tonHashToHex, decodeTonTextComment, decodeJettonTransferNotification, decodeTonStackAddress, traceHasMessagePath, verifyJettonNotificationTrace, verifySolanaTransaction, decodeBase58Utf8, successfulOrdinaryTransaction, decimalToAtomic, verifyNativeGramTrace };
