@@ -26,6 +26,22 @@ function randomIncrementAtomic(decimals) {
   throw new Error('Unable to generate a unique payment increment');
 }
 
+function normalizeDecimalInput(value) {
+  const raw = String(value ?? '').trim();
+  const match = raw.match(/^([+-]?)(\\d*)(?:\\.(\\d*))?(?:e([+-]?\\d+))?$/i);
+  if (!match || (!match[2] && !match[3])) return raw;
+  const exponent = Number(match[4] || 0);
+  if (!Number.isSafeInteger(exponent) || Math.abs(exponent) > 36) return raw;
+  const sign = match[1] === '-' ? '-' : '';
+  const integer = (match[2] || '0').replace(/^0+(?=\\d)/, '') || '0';
+  const fraction = match[3] || '';
+  const digits = integer + fraction;
+  const point = integer.length + exponent;
+  if (point <= 0) return sign + '0.' + '0'.repeat(-point) + digits;
+  if (point >= digits.length) return sign + digits + '0'.repeat(point - digits.length);
+  return sign + digits.slice(0, point) + '.' + digits.slice(point);
+}
+
 function formatCanonicalBalance(value) {
   const amount = BigInt(value || '0');
   if (amount < 0n) throw new RangeError('Balance amounts cannot be negative');
@@ -35,4 +51,4 @@ function formatCanonicalBalance(value) {
   return whole.toString() + (fraction ? '.' + fraction : '');
 }
 
-module.exports = { canonicalBalanceAtomic, randomIncrementAtomic, formatCanonicalBalance };
+module.exports = { canonicalBalanceAtomic, randomIncrementAtomic, formatCanonicalBalance, normalizeDecimalInput };

@@ -8,7 +8,7 @@ const { DatabaseSync } = require('node:sqlite');
 const { generateRegistrationOptions, verifyRegistrationResponse, generateAuthenticationOptions, verifyAuthenticationResponse } = require('@simplewebauthn/server');
 const nodemailer = require('nodemailer');
 const { verifyNativeGramTrace, verifyJettonNotificationTrace, decodeTonStackAddress, verifySolanaTransaction, verifyEvmTransaction, verifyTronTransaction, tronBase58ToHex } = require('./ton-raw-deposit-verifier');
-const { canonicalBalanceAtomic, randomIncrementAtomic } = require('./deposit-accounting');
+const { canonicalBalanceAtomic, randomIncrementAtomic, normalizeDecimalInput } = require('./deposit-accounting');
 
 // Tiny .env reader (no extra runtime dependencies required).
 const ENV_PATH = path.join(__dirname, '.env');
@@ -453,28 +453,39 @@ function sendJson(res, status, payload, headers = {}) {
 }
 function readBody(req, maxBytes = 4 * 1024 * 1024) {
   return new Promise((resolve, reject) => {
-    let body = ''; let size = 0;
+    const chunks = [];
+    let size = 0, tooLarge = false;
     req.on('data', chunk => {
+      if (tooLarge) return;
       size += chunk.length;
-      if (size > maxBytes) { reject(Object.assign(new Error('Слишком большой запрос'), { status: 413 })); req.destroy(); return; }
-      body += chunk.toString('utf8');
+      if (size > maxBytes) { tooLarge = true; chunks.length = 0; return; }
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
     });
     req.on('end', () => {
-      if (!body) return resolve({});
-      try { resolve(JSON.parse(body)); } catch { reject(Object.assign(new Error('Некорректный JSON'), { status: 400 })); }
+      if (tooLarge) return reject(Object.assign(new Error('Слишком большой запрос'), { status: 413 }));
+      if (!size) return resolve({});
+      try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))); }
+      catch { reject(Object.assign(new Error('Некорректный JSON'), { status: 400 })); }
     });
+    req.on('aborted', () => reject(Object.assign(new Error('Запрос был прерван'), { status: 400 })));
     req.on('error', reject);
   });
 }
 function readFormBody(req, maxBytes = 8_000) {
   return new Promise((resolve, reject) => {
-    let body = ''; let size = 0;
+    const chunks = [];
+    let size = 0, tooLarge = false;
     req.on('data', chunk => {
+      if (tooLarge) return;
       size += chunk.length;
-      if (size > maxBytes) { reject(Object.assign(new Error('Слишком большой запрос'), { status: 413 })); req.destroy(); return; }
-      body += chunk.toString('utf8');
+      if (size > maxBytes) { tooLarge = true; chunks.length = 0; return; }
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
     });
-    req.on('end', () => resolve(Object.fromEntries(new URLSearchParams(body))));
+    req.on('end', () => {
+      if (tooLarge) return reject(Object.assign(new Error('Слишком большой запрос'), { status: 413 }));
+      resolve(Object.fromEntries(new URLSearchParams(Buffer.concat(chunks).toString('utf8'))));
+    });
+    req.on('aborted', () => reject(Object.assign(new Error('Запрос был прерван'), { status: 400 })));
     req.on('error', reject);
   });
 }
@@ -659,7 +670,8 @@ function guestCookie(token, maxAge = 365 * 86400) {
 }
 function hashToken(token) {
   return crypto.createHash('sha256').update(String(token)).digest('hex');
-}function recordAdminAudit(actorUserId, action, targetType, targetId = '', beforeData = {}, afterData = {}) {
+}
+function recordAdminAudit(actorUserId, action, targetType, targetId = '', beforeData = {}, afterData = {}) {
   db.prepare('INSERT INTO admin_audit_events(actor_user_id,action,target_type,target_id,before_data,after_data,created_at) VALUES(?,?,?,?,?,?,?)')
     .run(Number(actorUserId), String(action).slice(0, 64), String(targetType).slice(0, 64), String(targetId).slice(0, 128),
       JSON.stringify(beforeData).slice(0, 8000), JSON.stringify(afterData).slice(0, 8000), Date.now());
@@ -950,7 +962,7 @@ function depositAssetDecimals(network, asset) {
   throw Object.assign(new Error('Точность этого актива пока не настроена'), { status: 400 });
 }
 function decimalAmountToAtomic(value, decimals) {
-  const match = String(value).match(/^(0|[1-9][0-9]{0,11})(?:\.([0-9]{1,18}))?$/);
+  const match = normalizeDecimalInput(value).match(/^(0|[1-9][0-9]{0,11})(?:\.([0-9]{1,18}))?$/);
   if (!match || (match[2] || '').length > decimals) throw Object.assign(new Error('Сумма содержит слишком много знаков после запятой для этого актива'), { status: 400 });
   const scale = 10n ** BigInt(decimals);
   const fraction = (match[2] || '').padEnd(decimals, '0');
