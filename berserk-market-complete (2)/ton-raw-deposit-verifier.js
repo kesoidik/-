@@ -34,11 +34,14 @@ function decodeTonTextComment(message) {
 }
 
 function accountAddress(transaction) {
-  const value = transaction?.account
-    || transaction?.address?.account_address
-    || transaction?.address
-    || transaction?.account_address;
-  return typeof value === 'string' ? value : null;
+  const candidates = [
+    transaction?.account,
+    transaction?.address?.account_address,
+    transaction?.address?.address,
+    transaction?.address,
+    transaction?.account_address
+  ];
+  return candidates.find(value => typeof value === 'string' && value.trim()) || null;
 }
 
 function successfulOrdinaryTransaction(transaction) {
