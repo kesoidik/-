@@ -960,7 +960,7 @@ function getDepositWallets() {
 }
 function canonicalTonAddress(value) {
   const raw = String(value || '').trim();
-  const rawMatch = raw.match(/^(-?\\d+):([a-f0-9]{64})$/i);
+  const rawMatch = raw.match(/^(-?\d+):([a-f0-9]{64})$/i);
   if (rawMatch) return Number(rawMatch[1]) + ':' + rawMatch[2].toLowerCase();
   const encoded = raw.replace(/-/g, '+').replace(/_/g, '/');
   if (!/^[A-Za-z0-9+/]{48}$/.test(encoded)) return null;
