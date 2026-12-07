@@ -515,7 +515,7 @@ function renderOrdersTable() {
       <td style="white-space:nowrap;">
         ${o.status === 'new' && o.type === 'service' ? `<button class="btn btn-primary" style="padding:4px 8px;font-size:0.8rem;" onclick="completeServiceOrder('${o.id}')">Выполнено</button>` : ''}
         ${o.status === 'paid' ? `<button class="btn btn-primary" style="padding:4px 8px;font-size:0.8rem;" onclick="markUsdtSent('${o.id}')">Токен отправлен</button>` : ''}
-        ${o.status === 'awaiting_payment' ? `<button class="btn btn-outline" style="padding:4px 8px;font-size:0.8rem;" onclick="verifyOrderTon('${o.id}')">Проверить TON</button>` : ''}
+        ${o.status === 'awaiting_payment' ? `<button class="btn btn-outline" style="padding:4px 8px;font-size:0.8rem;" onclick="verifyOrderTon('${o.id}')">Проверить GRAM</button>` : ''}
         ${o.txHash ? `<span style="font-size:0.7rem;color:var(--text-muted);">tx</span>` : ''}
         <button class="btn btn-outline" style="padding:4px 8px;font-size:0.8rem;" onclick="showOrderHistory('${o.id}')">История</button>
       </td>
@@ -1690,7 +1690,7 @@ function setupAdmin() {
     tonSave.addEventListener('click', async () => {
       const addr = (document.getElementById('tonPaymentAddress').value || '').trim();
       if (!isValidAddressForNetwork(addr, 'TON')) {
-        showToast('Введите TON-адрес в формате UQ… / EQ… или 0:…', 'error');
+        showToast('Введите GRAM-адрес в формате UQ… / EQ… или 0:…', 'error');
         return;
       }
       settings.tonAddress = addr;
@@ -1784,7 +1784,7 @@ function renderDepositWallets() {
   if (!container) return;
   const wallets = Array.isArray(settings.depositWallets) ? settings.depositWallets : [];
   if (!wallets.length) {
-    container.innerHTML = '<div style="padding:12px;border:1px dashed var(--border);border-radius:8px;color:var(--text-muted);font-size:.86rem;">Адреса ещё не добавлены. Старый TON-адрес продолжает работать для существующих заказов.</div>';
+    container.innerHTML = '<div style="padding:12px;border:1px dashed var(--border);border-radius:8px;color:var(--text-muted);font-size:.86rem;">Адреса ещё не добавлены. Старый GRAM-адрес продолжает работать для существующих заказов.</div>';
     return;
   }
   const networkNames = { TON: 'GRAM', SOL: 'Solana', TRX: 'TRON', ETH: 'Ethereum', BNB: 'BNB Smart Chain', BASE: 'Base' };
@@ -1907,7 +1907,7 @@ async function loadAdminDeposits(reset = true) {
     if (adminDepositsBefore) query.set('before', JSON.stringify(adminDepositsBefore));
     const result = await apiRequest('/api/admin/deposits?' + query.toString());
     const deposits = Array.isArray(result.deposits) ? result.deposits : [];
-    const rows = deposits.map(d => '<tr><td>' + escapeHtml(formatSecurityDate(d.createdAt)) + '</td><td>#' + Number(d.userId) + (d.email ? '<div style="color:var(--text-muted);font-size:.8rem;">' + escapeHtml(d.email) + '</div>' : '') + '</td><td>' + escapeHtml(d.asset) + '</td><td>' + escapeHtml(d.network) + '</td><td>' + escapeHtml(d.paymentAmount || d.amount) + '</td><td>' + escapeHtml(depositStatusLabel(d.status)) + '</td><td style="max-width:180px;overflow-wrap:anywhere;">' + escapeHtml(d.txHash || '—') + '</td></tr>').join('');
+    const rows = deposits.map(d => '<tr><td>' + escapeHtml(formatSecurityDate(d.createdAt)) + '</td><td>#' + Number(d.userId) + (d.email ? '<div style="color:var(--text-muted);font-size:.8rem;">' + escapeHtml(d.email) + '</div>' : '') + '</td><td>' + escapeHtml(depositAssetLabel(d.asset)) + '</td><td>' + escapeHtml(depositNetworkLabel(d.network)) + '</td><td>' + escapeHtml(d.paymentAmount || d.amount) + '</td><td>' + escapeHtml(depositStatusLabel(d.status)) + '</td><td style="max-width:180px;overflow-wrap:anywhere;">' + escapeHtml(d.txHash || '—') + '</td></tr>').join('');
     body.insertAdjacentHTML('beforeend', rows);
     adminDepositsBefore = result.nextBefore || null;
     more.style.display = adminDepositsBefore ? '' : 'none';
@@ -2323,7 +2323,7 @@ function paymentBoxHtml(tonAmountLabel) {
   const addr = getTonAddress();
   return `
     <div class="payment-box" style="margin-top:18px;padding:14px;border:1px solid var(--border);border-radius:10px;background:rgba(0,0,0,0.25);">
-      <div style="font-size:0.85rem;color:var(--text-muted);margin-bottom:6px;">Оплата в сети TON</div>
+      <div style="font-size:0.85rem;color:var(--text-muted);margin-bottom:6px;">Оплата в сети GRAM</div>
       <div style="font-weight:700;margin-bottom:8px;color:var(--accent);">${tonAmountLabel}</div>
       <div style="font-size:0.8rem;color:var(--text-muted);margin-bottom:4px;">Адрес кошелька:</div>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
@@ -2501,7 +2501,7 @@ function openFixedCryptoProductModal(product, body) {
   const amountTon = Number(product.priceTon);
   body.innerHTML = `
     <h2 style="margin:0 0 6px;font-family:'Orbitron',sans-serif;text-align:center;">${escapeHtml(product.title)}</h2>
-    <p style="color:var(--text-muted);text-align:center;margin:0 0 16px;font-size:0.9rem;">Оплата в TON · получение токена в выбранной сети</p>
+    <p style="color:var(--text-muted);text-align:center;margin:0 0 16px;font-size:0.9rem;">Оплата в GRAM · получение токена в выбранной сети</p>
     <div class="form-group" style="margin-bottom:14px;">
       <label>Сеть получения</label>
       <div id="cryptoProductNetworks" style="display:flex;flex-wrap:wrap;gap:8px;margin-top:7px;">
@@ -2925,7 +2925,7 @@ function openProductModal(id) {
       if (selectedNet) {
         buyBtn.disabled = false;
         buyBtn.textContent = `Обменять · ${formatTon(effectiveTon)} → USDT ${selectedNet}`;
-        if (pairLine) pairLine.textContent = `TON → USDT (${selectedNet})`;
+        if (pairLine) pairLine.textContent = `GRAM → USDT (${selectedNet})`;
         if (recvBadge) recvBadge.textContent = `USDT · ${selectedNet}`;
         if (recvHint) recvHint.textContent = selectedNet + ' · от $' + USDT_MIN_USD;
       } else {
@@ -3050,7 +3050,7 @@ function openProductModal(id) {
           </div>
           <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px;">
             <div style="width:36px;height:36px;border-radius:50%;background:rgba(0,136,204,0.25);display:flex;align-items:center;justify-content:center;font-weight:700;color:#0098ea;">◆</div>
-            <div style="font-size:1.45rem;font-weight:700;letter-spacing:0.02em;">${formatTon(ton)} <span style="font-size:0.95rem;font-weight:600;color:var(--text-muted);">TON</span></div>
+            <div style="font-size:1.45rem;font-weight:700;letter-spacing:0.02em;">${formatTon(ton)} <span style="font-size:0.95rem;font-weight:600;color:var(--text-muted);">GRAM</span></div>
           </div>
           <div style="font-size:0.85rem;color:var(--text-muted);">
             Получите <strong style="color:#fff;">$${formatPrice(usd)} USDT</strong>
