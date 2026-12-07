@@ -105,6 +105,7 @@
             </div>
             <button type="button" id="depositCreateBtn" class="btn btn-primary" style="margin-top:10px;">Создать заявку на пополнение</button>
             <p id="depositPanelStatus" role="status" aria-live="polite" style="color:var(--text-muted);font-size:.8rem;margin:9px 0;">Загрузка способов пополнения…</p>
+            <div id="accountDepositBalances" style="padding:10px 12px;border:1px solid var(--border);border-radius:8px;margin-top:10px;font-size:.9rem;">Баланс TON: загрузка…</div>
             <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:8px;margin-top:12px;">
               <div><label for="userDepositPeriod">Период</label><select id="userDepositPeriod" style="width:100%;padding:8px;background:rgba(255,255,255,.06);color:var(--text);border:1px solid var(--border);border-radius:8px;"><option value="all">За всё время</option><option value="today">Сегодня</option><option value="yesterday">Вчера</option><option value="week">На этой неделе</option><option value="month">За месяц</option></select></div>
               <div><label for="userDepositState">Статус (можно несколько)</label><select id="userDepositState" multiple size="2" style="width:100%;padding:8px;background:rgba(255,255,255,.06);color:var(--text);border:1px solid var(--border);border-radius:8px;"><option value="successful">Успешные</option><option value="processing">В обработке</option><option value="rejected">Отклонённые</option></select></div>
