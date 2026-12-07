@@ -185,7 +185,13 @@ if (!depositColumnNames.has('payment_amount')) {
   db.exec('ALTER TABLE deposit_requests ADD COLUMN payment_amount TEXT');
 }
 db.exec("DROP INDEX IF EXISTS idx_deposit_payment_amount_unique");
-db.exec("CREATE UNIQUE INDEX idx_deposit_payment_amount_unique ON deposit_requests(network, asset, wallet_address, payment_amount) WHERE payment_amount IS NOT NULL AND network NOT IN ('TON','SOL')");
+const activePaymentAmountDuplicate = db.prepare("SELECT network,asset,wallet_address,payment_amount,COUNT(*) AS total FROM deposit_requests WHERE payment_amount IS NOT NULL AND network NOT IN ('TON','SOL') AND status IN ('awaiting_payment','pending_verification') GROUP BY network,asset,wallet_address,payment_amount HAVING COUNT(*)>1 LIMIT 1").get();
+db.exec('CREATE INDEX IF NOT EXISTS idx_deposit_payment_amount_lookup ON deposit_requests(network,asset,wallet_address,payment_amount)');
+if (!activePaymentAmountDuplicate) {
+  db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_deposit_payment_amount_unique ON deposit_requests(network, asset, wallet_address, payment_amount) WHERE payment_amount IS NOT NULL AND network NOT IN ('TON','SOL') AND status IN ('awaiting_payment','pending_verification')");
+} else {
+  console.warn('Legacy duplicate pending deposit amounts detected; serialized uniqueness checks remain enabled until those requests are resolved.');
+}
 
 // Normalize all account balances to 18 decimal places across every chain and token.
 const balanceLedgerColumns = new Set(db.prepare('PRAGMA table_info(balance_ledger)').all().map(column => column.name));
@@ -1863,15 +1869,21 @@ async function routeApi(req, res, url) {
     if (!isValidDepositWalletConfig(network, asset, wallet)) {
       return sendJson(res, 400, { error: 'Для этой сети не настроены корректные адрес получателя, token contract / mint и decimals' });
     }
-    let paymentAmount;
-    try { paymentAmount = createUniqueDepositPaymentAmount(network, asset, wallet.address, amount, wallet.decimals ?? null); }
-    catch (error) { return sendJson(res, error.status || 400, { error: error.message || 'Не удалось рассчитать сумму к оплате' }); }
-    const id = 'DEP-' + crypto.randomBytes(10).toString('hex').toUpperCase();
-    const memo = ['TON','SOL'].includes(network) ? 'BM-' + crypto.randomBytes(9).toString('hex').toUpperCase() : null;
-    const requestedAmount = memo ? paymentAmount : amount;
-    const createdAt = Date.now();
-    db.prepare(`INSERT INTO deposit_requests(id,user_id,network,asset,wallet_address,amount,payment_amount,memo,status,created_at,token_address,asset_decimals)
-      VALUES(?,?,?,?,?,?,?,?,'awaiting_payment',?,?,?)`).run(id, user.id, network, asset, wallet.address, requestedAmount, paymentAmount, memo, createdAt, wallet.tokenAddress || null, wallet.decimals ?? depositAssetDecimals(network, asset));
+    let paymentAmount, id, memo, requestedAmount, createdAt;
+    try {
+      db.exec('BEGIN IMMEDIATE');
+      paymentAmount = createUniqueDepositPaymentAmount(network, asset, wallet.address, amount, wallet.decimals ?? null);
+      id = 'DEP-' + crypto.randomBytes(10).toString('hex').toUpperCase();
+      memo = ['TON','SOL'].includes(network) ? 'BM-' + crypto.randomBytes(9).toString('hex').toUpperCase() : null;
+      requestedAmount = memo ? paymentAmount : amount;
+      createdAt = Date.now();
+      db.prepare("INSERT INTO deposit_requests(id,user_id,network,asset,wallet_address,amount,payment_amount,memo,status,created_at,token_address,asset_decimals) VALUES(?,?,?,?,?,?,?,?,'awaiting_payment',?,?,?)").run(id, user.id, network, asset, wallet.address, requestedAmount, paymentAmount, memo, createdAt, wallet.tokenAddress || null, wallet.decimals ?? depositAssetDecimals(network, asset));
+      db.exec('COMMIT');
+    } catch (error) {
+      try { db.exec('ROLLBACK'); } catch {}
+      if ((Number(error?.errcode) & 0xff) === 19) return sendJson(res, 409, { error: 'Эта сумма уже занята другой заявкой. Повторите создание пополнения.' });
+      return sendJson(res, error.status || 400, { error: error.message || 'Не удалось создать заявку на пополнение' });
+    }
     logSecurityEvent(req, user.id, 'deposit_request_created', { depositId: id, network, asset });
     return sendJson(res, 201, { deposit: { id, network, asset, address: wallet.address, amount: requestedAmount, paymentAmount, memo, status: 'awaiting_payment', createdAt },
       verification: 'Транзакция не проверена. Баланс не пополнен.' });

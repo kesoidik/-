@@ -138,6 +138,17 @@ jobs:
               test "$unlock_status" = "200"
               curl --fail --silent --show-error --cookie "bm_session=$(cat /tmp/owner-token)" http://127.0.0.1:3000/api/admin/audit > /tmp/admin-audit.json
               grep -q 'user_login_lock_updated' /tmp/admin-audit.json
+              # Restart against the same SQLite database to verify schema/index migrations are idempotent.
+              kill "$server_pid" 2>/dev/null || true
+              wait "$server_pid" 2>/dev/null || true
+              node server.js > /tmp/berserk-market-server-restart.log 2>&1 &
+              server_pid=$!
+              restart_ok=0
+              for attempt in $(seq 1 30); do
+                if curl --fail --silent http://127.0.0.1:3000/api/health >/dev/null; then restart_ok=1; break; fi
+                sleep 1
+              done
+              if [ "$restart_ok" -ne 1 ]; then cat /tmp/berserk-market-server-restart.log; exit 1; fi
               exit 0
             fi
             sleep 1

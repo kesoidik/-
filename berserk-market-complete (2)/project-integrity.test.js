@@ -27,5 +27,6 @@ test('deposit and admin endpoints remain wired to the frontend', () => {
   }
   assert.ok(app.includes('function depositNetworkLabel(network)'), 'missing GRAM display-label helper');
   assert.ok(app.includes('const ownOrders = orders;'), 'order history must use server-scoped user_id results');
+  assert.ok(server.includes('CREATE UNIQUE INDEX IF NOT EXISTS idx_deposit_payment_amount_unique'), 'deposit amount index must be idempotent');
   assert.match(app, /data-deposit-verify/);
 });
