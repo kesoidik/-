@@ -33,3 +33,33 @@ test('deposit and admin endpoints remain wired to the frontend', () => {
   assert.ok(server.includes('BEGIN IMMEDIATE'), 'deposit allocation must be serialized');
   assert.match(app, /data-deposit-verify/);
 });
+
+test('native deposit wallets are validated with their recipient address for every supported network', () => {
+  const server = read('server.js');
+  const start = server.indexOf('function cleanDepositWallets(raw) {');
+  const end = server.indexOf('\nfunction randomOrderId()', start);
+  assert.ok(start >= 0 && end > start, 'cleanDepositWallets must be available for regression testing');
+  const source = server.slice(start, end).trim();
+  const calls = [];
+  const cleanDepositWallets = new vm.Script('(' + source + ')', { filename: 'cleanDepositWallets' })
+    .runInNewContext({
+      DEPOSIT_NETWORKS: ['SOL', 'ETH', 'BNB', 'TRX', 'TON', 'BASE'],
+      DEPOSIT_ASSETS: ['USDT', 'USDC', 'GRAM', 'TON', 'SOL', 'ETH', 'BNB', 'TRX'],
+      validateWallet: (address, network) => address === 'wallet-' + network,
+      isValidDepositWalletConfig: (network, asset, wallet) => {
+        assert.equal(wallet.address, 'wallet-' + network,
+          'recipient address must be passed to isValidDepositWalletConfig for ' + network + ':' + asset);
+        calls.push(network + ':' + asset);
+        return true;
+      }
+    });
+  const pairs = [
+    ['TON', 'GRAM'], ['TON', 'TON'], ['SOL', 'SOL'], ['TRX', 'TRX'],
+    ['ETH', 'ETH'], ['BNB', 'BNB'], ['BASE', 'ETH']
+  ];
+  const cleaned = cleanDepositWallets(pairs.map(([network, asset]) => ({
+    network, asset, address: 'wallet-' + network
+  })));
+  assert.equal(cleaned.length, pairs.length);
+  assert.deepEqual(calls, pairs.map(([network, asset]) => network + ':' + asset));
+});
