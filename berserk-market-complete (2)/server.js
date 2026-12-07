@@ -1985,7 +1985,7 @@ async function routeApi(req, res, url) {
       if (!depositForVerify) return sendJson(res, 404, { error: 'Заявка не найдена' });
       const verification = depositForVerify.network === 'TON' && ['GRAM','TON'].includes(depositForVerify.asset)
         ? await verifyTonNativeDeposit(depositVerifyMatch[1], user.id)
-        : depositForVerify.network === 'TON' && ['GRAM','USDT','USDC'].includes(depositForVerify.asset)
+        : depositForVerify.network === 'TON' && ['USDT','USDC'].includes(depositForVerify.asset)
           ? await verifyTonJettonDeposit(depositVerifyMatch[1], user.id)
           : depositForVerify.network === 'SOL' && ['SOL','USDT','USDC'].includes(depositForVerify.asset)
             ? await verifySolanaDeposit(depositVerifyMatch[1], user.id)
