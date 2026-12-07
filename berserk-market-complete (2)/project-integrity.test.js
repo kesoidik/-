@@ -11,13 +11,14 @@ test('server and browser application parse as JavaScript', () => {
 });
 test('HTML loads frontend assets and has unique static IDs', () => {
   const html = read('index.html');
-  assert.match(html, /<html lang="ru">/);
-  assert.match(html, /<script[^>]+src="app\\.js(?:\\?[^\"]*)?"/);
-  assert.match(html, /<link[^>]+href="style\\.css(?:\\?[^\"]*)?"/);
-  const ids = [...html.matchAll(/\\bid="([^"]+)"/g)].map(match => match[1]);
+  assert.ok(html.includes('<html lang="ru">'));
+  assert.ok(html.includes('src="app.js?v='));
+  assert.ok(html.includes('href="style.css'));
+  const ids = [...html.matchAll(/id="([^"]+)"/g)].map(match => match[1]);
   for (const id of ['depositAssetSelect','depositNetworkSelect','accountDepositBalances','cryptoExchangeSettings']) assert.ok(ids.includes(id), 'missing HTML id ' + id);
   assert.equal(ids.length, new Set(ids).size, 'HTML contains duplicate id attributes');
 });
+
 test('deposit and admin endpoints remain wired to the frontend', () => {
   const server = read('server.js'), app = read('app.js');
   for (const route of ['/api/deposits','/api/admin/deposits','/api/admin/users','/api/admin/audit']) {

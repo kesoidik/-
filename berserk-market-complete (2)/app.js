@@ -2800,7 +2800,7 @@ function openProductModal(id) {
 
   if (p.special === 'usdt') {
     const exchange = getUsdtExchangeConfig(p);
-    if (!exchange.enabled) { body.innerHTML = '<p class="empty-state">Обмен GRAM → USDT временно отключён владельцем сайта.</p>'; return; }
+    if (!exchange.enabled) { body.innerHTML = '<p class="empty-state">Обмен GRAM → USDT временно отключён владельцем сайта.</p>'; document.getElementById('productModal').classList.add('open'); return; }
     const minimumGram = usdtToTon(exchange.minUsd, exchange);
     const enabledNetworks = getProductNetworks(p);
     body.innerHTML = `
@@ -2855,7 +2855,7 @@ function openProductModal(id) {
         <div id="usdtWalletHint" style="margin-top:6px;font-size:0.85rem;color:var(--text-muted);"></div>
       </div>
 
-      ${paymentBoxHtml('К оплате: <strong id="payBoxTonLabel">${formatTon(minimumGram)} GRAM</strong>')}
+      ${paymentBoxHtml('К оплате: <strong id="payBoxTonLabel">' + formatTon(minimumGram) + ' GRAM</strong>')}
       <button class="btn btn-primary" style="width:100%;margin-top:14px;" id="usdtBuyBtn" disabled>Выберите пару</button>
     `;
     document.getElementById('productModal').classList.add('open');
@@ -2938,7 +2938,7 @@ function openProductModal(id) {
     }
 
     function updatePayAndBtn(usd, ton) {
-      if (rateLine) rateLine.textContent = `${exchange.minUsd} → ${formatTon(minimumGram)} GRAM · базовая оплата + курс`;
+      if (rateLine) rateLine.textContent = `$${exchange.minUsd} → ${formatTon(minimumGram)} GRAM · базовая оплата + курс`;
       const payLabel = document.getElementById('payBoxTonLabel');
       const effectiveTon = usd >= exchange.minUsd ? usdtToTon(usd, exchange) : usdtToTon(exchange.minUsd, exchange);
       if (payLabel) payLabel.textContent = formatTon(effectiveTon);
