@@ -142,7 +142,7 @@ function solanaNativeFixture() {
         message: {
           accountKeys: [solanaOwner, '11111111111111111111111111111111'],
           instructions: [
-            solanaMemoInstruction,
+            structuredClone(solanaMemoInstruction),
             { program: 'system', programId: '11111111111111111111111111111111',
               parsed: { type: 'transfer', info: { source: '11111111111111111111111111111111', destination: solanaOwner, lamports: '1500000000' } } }
           ]
@@ -190,7 +190,7 @@ test('verifies SPL token amount using mint, destination owner and token-balance 
       message: {
         accountKeys: [solanaOwner, solanaTokenAccount],
         instructions: [
-          solanaMemoInstruction,
+          structuredClone(solanaMemoInstruction),
           { program: 'spl-token', programId: 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA',
             parsed: { type: 'transferChecked', info: {
               source: '11111111111111111111111111111111', destination: solanaTokenAccount,
@@ -220,7 +220,7 @@ test('rejects an SPL transfer with the wrong mint or owner', () => {
     transaction: {
       signatures: [solanaSignature],
       message: { accountKeys: ['11111111111111111111111111111111', solanaTokenAccount], instructions: [
-        solanaMemoInstruction,
+        structuredClone(solanaMemoInstruction),
         { program: 'spl-token', programId: 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA',
           parsed: { type: 'transferChecked', info: { destination: solanaTokenAccount, mint: 'WrongMint', tokenAmount: { amount: '2500000', decimals: 6 } } } }
       ] }
