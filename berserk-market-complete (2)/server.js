@@ -1393,7 +1393,7 @@ async function routeApi(req, res, url) {
     return sendJson(res, 202, { ok: true, status: 'pending_verification', credited: false,
       message: 'Хэш сохранён. Автопроверка этой сети и актива ещё не подключена; баланс не изменён.' });
   }
-  const depositVerifyMatch = pathname.match(/^\\/api\\/deposits\\/([A-Za-z0-9-]+)\\/verify$/);
+  const depositVerifyMatch = pathname.match(/^\/api\/deposits\/([A-Za-z0-9-]+)\/verify$/);
   if (depositVerifyMatch && method === 'POST') {
     requireAuth(user);
     checkRateLimit(req, 'deposit-verify', 5, 60_000);
