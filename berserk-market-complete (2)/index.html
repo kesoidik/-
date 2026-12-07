@@ -184,8 +184,8 @@
               <div style="padding-top:10px;border-top:1px solid var(--border);">
                 <label for="accountEmailChangePassword" style="display:block;margin-bottom:5px;">Текущий пароль для подтверждения</label>
                 <input id="accountEmailChangePassword" type="password" maxlength="200" autocomplete="current-password" placeholder="Текущий пароль" style="width:100%;padding:9px 11px;background:rgba(255,255,255,.06);border:1px solid var(--border);border-radius:8px;color:var(--text);">
-                <label for="accountEmailChangeTotp" style="display:block;margin:8px 0 5px;">Код 2FA / резервный код, если включена</label>
-                <input id="accountEmailChangeTotp" type="text" maxlength="64" autocomplete="one-time-code" placeholder="Код 2FA (если включена)" style="width:100%;padding:9px 11px;background:rgba(255,255,255,.06);border:1px solid var(--border);border-radius:8px;color:var(--text);">
+                <label data-totp-optional hidden for="accountEmailChangeTotp" style="display:block;margin:8px 0 5px;">Код 2FA / резервный код, если включена</label>
+                <input data-totp-optional hidden id="accountEmailChangeTotp" type="text" maxlength="64" autocomplete="one-time-code" placeholder="Код 2FA (если включена)" style="width:100%;padding:9px 11px;background:rgba(255,255,255,.06);border:1px solid var(--border);border-radius:8px;color:var(--text);">
               </div>
             </div>
             <p id="accountEmailPending" role="status" aria-live="polite" style="color:var(--text-muted);font-size:.78rem;margin:10px 0;">Нет ожидающих запросов.</p>
@@ -197,7 +197,7 @@
               <input id="accountPasswordCurrent" type="password" autocomplete="current-password" maxlength="200" placeholder="Текущий пароль" style="width:100%;padding:9px 11px;background:rgba(255,255,255,.06);border:1px solid var(--border);border-radius:8px;color:var(--text);">
               <input id="accountPasswordNew" type="password" autocomplete="new-password" minlength="12" maxlength="200" placeholder="Новый пароль (12+ символов)" style="width:100%;padding:9px 11px;background:rgba(255,255,255,.06);border:1px solid var(--border);border-radius:8px;color:var(--text);">
               <input id="accountPasswordConfirm" type="password" autocomplete="new-password" minlength="12" maxlength="200" placeholder="Повторите новый пароль" style="width:100%;padding:9px 11px;background:rgba(255,255,255,.06);border:1px solid var(--border);border-radius:8px;color:var(--text);">
-              <input id="accountPasswordTotp" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="64" placeholder="Код 2FA / резервный, если включена" style="width:100%;padding:9px 11px;background:rgba(255,255,255,.06);border:1px solid var(--border);border-radius:8px;color:var(--text);">
+              <input data-totp-optional hidden id="accountPasswordTotp" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="64" placeholder="Код 2FA / резервный, если включена" style="width:100%;padding:9px 11px;background:rgba(255,255,255,.06);border:1px solid var(--border);border-radius:8px;color:var(--text);">
             </div>
             <label style="display:flex;align-items:flex-start;gap:8px;margin:12px 0;color:var(--text-muted);font-size:.82rem;">
               <input id="accountPasswordRevokeOthers" type="checkbox" style="margin-top:3px;">
@@ -212,7 +212,7 @@
               </div>
               <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
                 <input id="accountLoginLockPassword" type="password" autocomplete="current-password" placeholder="Текущий пароль" style="max-width:190px;padding:9px 11px;background:rgba(255,255,255,.06);border:1px solid var(--border);border-radius:8px;color:var(--text);">
-                <input id="accountLoginLockTotpCode" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="Код 2FA, если включена" style="max-width:190px;padding:9px 11px;background:rgba(255,255,255,.06);border:1px solid var(--border);border-radius:8px;color:var(--text);">
+                <input data-totp-optional hidden id="accountLoginLockTotpCode" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="Код 2FA, если включена" style="max-width:190px;padding:9px 11px;background:rgba(255,255,255,.06);border:1px solid var(--border);border-radius:8px;color:var(--text);">
                 <button type="button" id="accountLoginLockBtn" class="btn btn-outline">Загрузка…</button>
               </div>
             </div>
@@ -251,7 +251,7 @@
               <button type="button" id="passkeyRegisterBtn" class="btn btn-outline">Зарегистрировать Windows Hello / FIDO2</button>
               <button type="button" id="passkeyRecoverBtn" class="btn btn-outline" style="margin-left:8px;">Восстановить доступ при потере ключа</button>
               <div id="passkeyList" style="display:grid;gap:8px;margin-top:12px;"></div>
-              <p style="color:var(--text-muted);font-size:.76rem;margin:10px 0 0;">Восстановление требует текущий пароль и код 2FA или резервный код. Оно удалит старые ключи и завершит остальные сессии. Доступно только из исходной корневой сессии.</p>
+              <p style="color:var(--text-muted);font-size:.76rem;margin:10px 0 0;">Восстановление требует текущий пароль. Код 2FA или резервный код запрашивается только если 2FA включена. Все старые ключи будут удалены, а остальные сессии завершены. Доступно только из исходной корневой сессии.</p>
               <p style="color:var(--text-muted);font-size:.76rem;margin:10px 0 0;">Для изменения данных и выполнения операций из корневой сессии потребуется подтверждение через зарегистрированный ключ. Поддержка зависит от браузера и устройства.</p>
             </div></div>
               </section>
@@ -273,7 +273,7 @@
               </div>
               <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
                 <input id="sessionRenewalPassword" type="password" autocomplete="current-password" placeholder="Текущий пароль" style="max-width:190px;padding:9px 11px;background:rgba(255,255,255,.06);border:1px solid var(--border);border-radius:8px;color:var(--text);">
-                <input id="sessionRenewalTotpCode" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="Код 2FA, если включена" style="max-width:190px;padding:9px 11px;background:rgba(255,255,255,.06);border:1px solid var(--border);border-radius:8px;color:var(--text);">
+                <input data-totp-optional hidden id="sessionRenewalTotpCode" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="Код 2FA, если включена" style="max-width:190px;padding:9px 11px;background:rgba(255,255,255,.06);border:1px solid var(--border);border-radius:8px;color:var(--text);">
                 <button type="button" id="sessionRenewalBtn" class="btn btn-outline">Продлить на 30 дней</button>
               </div>
             </div>
