@@ -974,7 +974,7 @@ function getTonAddress() {
   return db.prepare('SELECT value FROM settings WHERE key=?').get('tonAddress')?.value || DEFAULT_TON_ADDRESS;
 }
 const DEPOSIT_NETWORKS = ['SOL', 'ETH', 'BNB', 'TRX', 'TON', 'BASE'];
-const DEPOSIT_ASSETS = ['USDT', 'USDC', 'TON', 'SOL', 'ETH', 'BNB', 'TRX'];
+const DEPOSIT_ASSETS = ['USDT', 'USDC', 'GRAM', 'TON', 'SOL', 'ETH', 'BNB', 'TRX'];
 function depositAssetDecimals(network, asset) {
   if (asset === 'TON' || asset === 'SOL') return 9;
   if (asset === 'ETH' || asset === 'BNB') return 18;
@@ -1402,7 +1402,7 @@ async function verifyTonJettonDeposit(depositId, userId) {
   if (deposit.status !== 'pending_verification' || !deposit.tx_hash) {
     throw Object.assign(new Error('Заявка ещё не ожидает проверки транзакции'), { status: 409 });
   }
-  if (deposit.network !== 'TON' || !['USDT','USDC'].includes(deposit.asset)) {
+  if (deposit.network !== 'TON' || !['GRAM','USDT','USDC'].includes(deposit.asset)) {
     return { verified: false, credited: false, status: 'pending_verification', message: 'Автопроверка для этой пары сети и актива ещё не подключена.' };
   }
 
@@ -1583,7 +1583,8 @@ function isValidDepositWalletConfig(network, asset, wallet) {
     : network === 'TRX' ? !!tronBase58ToHex(wallet?.address || '')
       : validateWallet(wallet?.address || '', network);
   if (!recipientValid) return false;
-  if (['USDT','USDC'].includes(asset)) {
+  if (['GRAM','USDT','USDC'].includes(asset)) {
+    if (asset === 'GRAM' && network !== 'TON') return false;
     const tokenAddressValid = network === 'TON'
       ? !!canonicalTonAddress(wallet?.tokenAddress || '')
       : network === 'TRX' ? !!tronBase58ToHex(wallet?.tokenAddress || '')
@@ -1607,11 +1608,11 @@ function cleanDepositWallets(raw) {
     if (!DEPOSIT_NETWORKS.includes(network)) throw Object.assign(new Error('Неизвестная сеть в адресе №' + (index + 1)), { status: 400 });
     if (!DEPOSIT_ASSETS.includes(asset)) throw Object.assign(new Error('Неизвестный актив в адресе №' + (index + 1)), { status: 400 });
     if (!validateWallet(address, network)) throw Object.assign(new Error('Некорректный адрес ' + network + ' в записи №' + (index + 1)), { status: 400 });
-    if (['USDT','USDC'].includes(asset) && !isValidDepositWalletConfig(network, asset, { address, tokenAddress, decimals: assetDecimals })) {
+    if (['GRAM','USDT','USDC'].includes(asset) && !isValidDepositWalletConfig(network, asset, { address, tokenAddress, decimals: assetDecimals })) {
       throw Object.assign(new Error('Для ' + network + ' укажите корректный token contract / mint и точную decimals (0–18) в записи №' + (index + 1)), { status: 400 });
     }
     if (['USDT','USDC'].includes(asset) && !['TON','SOL'].includes(network) && Number(assetDecimals) < 4) throw Object.assign(new Error('Для сети ' + network + ' без memo требуется минимум 4 знака после запятой у токена.'), { status: 400 });
-    if (!['USDT','USDC'].includes(asset) && !isValidDepositWalletConfig(network, asset, { tokenAddress, decimals: assetDecimals })) {
+    if (!['GRAM','USDT','USDC'].includes(asset) && !isValidDepositWalletConfig(network, asset, { tokenAddress, decimals: assetDecimals })) {
       throw Object.assign(new Error('Актив ' + asset + ' не поддерживается в сети ' + network), { status: 400 });
     }
     const key = network + ':' + asset;
@@ -1804,9 +1805,9 @@ async function routeApi(req, res, url) {
   const rootSession = Boolean(user && user.root_session_id && user.session_id === user.root_session_id);
   const mutatingMethod = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method);
   const passkeyBootstrapPaths = new Set(['/api/auth/logout', '/api/auth/passkeys/register-options', '/api/auth/passkeys/register-verify', '/api/auth/passkeys/recover', '/api/auth/security-notifications/read-all', '/api/auth/password-reset/request', '/api/auth/password-reset']);
-  if (rootSession && mutatingMethod && !passkeyBootstrapPaths.has(pathname)) {
-    const passkeyCount = Number(db.prepare('SELECT COUNT(*) AS count FROM passkeys WHERE user_id=?').get(user.id).count);
-    if (!passkeyCount) return sendJson(res, 428, { error: 'Для корневой сессии сначала зарегистрируйте ключ доступа Windows Hello или FIDO2 в разделе безопасности аккаунта.' });
+  const rootPasskeyCount = rootSession && mutatingMethod && !passkeyBootstrapPaths.has(pathname)
+    ? Number(db.prepare('SELECT COUNT(*) AS count FROM passkeys WHERE user_id=?').get(user.id).count) : 0;
+  if (rootPasskeyCount > 0) {
     let proof;
     try { proof = JSON.parse(String(req.headers['x-bm-passkey-proof'] || '')); } catch { proof = null; }
     if (!proof || typeof proof.requestId !== 'string' || !proof.response) {
@@ -1945,7 +1946,7 @@ async function routeApi(req, res, url) {
       throw error;
     }
     logSecurityEvent(req, user.id, 'deposit_tx_submitted', { depositId: deposit.id, network: deposit.network });
-    if ((deposit.network === 'TON' && ['TON','USDT','USDC'].includes(deposit.asset)) || (deposit.network === 'SOL' && ['SOL','USDT','USDC'].includes(deposit.asset)) || (['ETH','BNB','BASE'].includes(deposit.network) && ['ETH','BNB','USDT','USDC'].includes(deposit.asset)) || (deposit.network === 'TRX' && ['TRX','USDT','USDC'].includes(deposit.asset))) {
+    if ((deposit.network === 'TON' && ['TON','GRAM','USDT','USDC'].includes(deposit.asset)) || (deposit.network === 'SOL' && ['SOL','USDT','USDC'].includes(deposit.asset)) || (['ETH','BNB','BASE'].includes(deposit.network) && ['ETH','BNB','USDT','USDC'].includes(deposit.asset)) || (deposit.network === 'TRX' && ['TRX','USDT','USDC'].includes(deposit.asset))) {
       try {
         const verification = deposit.network === 'TRX' ? await verifyTronDeposit(deposit.id, user.id)
           : ['ETH','BNB','BASE'].includes(deposit.network) ? await verifyEvmDeposit(deposit.id, user.id)
@@ -2340,8 +2341,7 @@ async function routeApi(req, res, url) {
     const body = await readBody(req, 12_000);
     const account = db.prepare('SELECT email,password_hash,totp_enabled FROM users WHERE id=?').get(user.id);
     if (!account || !verifyPassword(String(body.password || ''), account.password_hash)) return sendJson(res, 401, { error: 'Введите правильный текущий пароль.' });
-    if (Number(account.totp_enabled) !== 1) return sendJson(res, 403, { error: 'Перед регистрацией ключа доступа включите двухфакторную аутентификацию.' });
-    if (!consumeTotpOrRecoveryCode(user.id, body.totpCode)) return sendJson(res, 401, { error: 'Введите действующий код 2FA или резервный код.' });
+    if (Number(account.totp_enabled) === 1 && !consumeTotpOrRecoveryCode(user.id, body.totpCode)) return sendJson(res, 401, { error: 'Введите действующий код 2FA или резервный код.' });
     const existing = db.prepare('SELECT credential_id,transports FROM passkeys WHERE user_id=?').all(user.id);
     const options = await generateRegistrationOptions({
       rpName: 'Berserk Market', rpID: WEBAUTHN_RP_ID,
@@ -2448,7 +2448,7 @@ async function routeApi(req, res, url) {
     const targetPath = String(url.searchParams.get('path') || '');
     if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(targetMethod) || !targetPath.startsWith('/api/') || targetPath === '/api/auth/root-proof/options' || passkeyBootstrapPaths.has(targetPath)) return sendJson(res, 400, { error: 'Некорректное защищённое действие.' });
     const passkeys = db.prepare('SELECT credential_id,transports FROM passkeys WHERE user_id=?').all(user.id);
-    if (!passkeys.length) return sendJson(res, 428, { error: 'Сначала зарегистрируйте ключ доступа Windows Hello или FIDO2.' });
+    if (!passkeys.length) return sendJson(res, 200, { required: false });
     const options = await generateAuthenticationOptions({ rpID: WEBAUTHN_RP_ID, allowCredentials: passkeys.map(item => ({ id: item.credential_id, transports: JSON.parse(item.transports || '[]') })), userVerification: 'required' });
     const requestId = crypto.randomUUID(); const now = Date.now();
     db.prepare('DELETE FROM webauthn_challenges WHERE expires_at<=?').run(now);
