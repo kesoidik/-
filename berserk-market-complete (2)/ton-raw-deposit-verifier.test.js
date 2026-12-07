@@ -105,7 +105,22 @@ test('converts decimal GRAM amount to exact nanograms', () => {
   assert.throws(() => decimalToAtomic('1.0000000001'));
 });
 
-const solanaSignature = '1'.repeat(88);
+function encodeBase58(bytes) {
+  const alphabet = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+  let number = BigInt('0x' + Buffer.from(bytes).toString('hex'));
+  let encoded = '';
+  while (number > 0n) {
+    const remainder = Number(number % 58n);
+    encoded = alphabet[remainder] + encoded;
+    number /= 58n;
+  }
+  for (const byte of bytes) {
+    if (byte !== 0) break;
+    encoded = '1' + encoded;
+  }
+  return encoded || '1';
+}
+const solanaSignature = encodeBase58(Buffer.alloc(64, 1));
 const solanaOwner = 'Vote111111111111111111111111111111111111111';
 const solanaTokenAccount = '11111111111111111111111111111111';
 const solanaUsdcMint = 'EPjFWdd5AufqSSqeM2q1NzybapC8G4wEGGkZwyTDt1v';
@@ -215,6 +230,8 @@ test('rejects an SPL transfer with the wrong mint or owner', () => {
 });
 
 test('decodes base58 memo bytes', () => {
+  const encoded = encodeBase58(Buffer.from(memo, 'utf8'));
+  assert.equal(decodeBase58Utf8(encoded), memo);
   assert.equal(decodeBase58Utf8(''), null);
 });
 
