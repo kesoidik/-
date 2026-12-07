@@ -7,6 +7,7 @@ on:
   pull_request:
     branches:
       - main
+      - berserk-market-six-blocks
 
 jobs:
   syntax-and-dependencies:
