@@ -350,8 +350,8 @@ function renderProducts() {
         <div class="product-price">${
           p.special === 'stars' ? 'от 75 ₽' :
           p.special === 'premium' ? 'от 1290 ₽' :
-          p.special === 'usdt' ? 'от 5 TON / $500' :
-          (p.priceTon ? formatTon(p.priceTon) + ' <span>TON</span> · ' : '') +
+          p.special === 'usdt' ? 'от 5 GRAM / $500' :
+          (p.priceTon ? formatTon(p.priceTon) + ' <span>GRAM</span> · ' : '') +
           formatPrice(p.price) + ' <span>₽</span>'
         }</div>
         ${p.category === 'crypto' && getProductNetworks(p).length ? `<div style="margin-top:7px;color:var(--text-muted);font-size:0.76rem;">Сети: ${getProductNetworks(p).join(' · ')}</div>` : ''}
@@ -498,8 +498,8 @@ function renderOrdersTable() {
   if (empty) empty.style.display = 'none';
   const statusRu = {
     new: 'Новая заявка',
-    awaiting_payment: 'Ждёт TON',
-    paid: 'TON получен',
+    awaiting_payment: 'Ждёт GRAM',
+    paid: 'GRAM получен',
     usdt_sent: 'Токен отправлен',
     completed: 'Выполнено',
     cancelled: 'Отменён'
@@ -510,7 +510,7 @@ function renderOrdersTable() {
       <td>${escapeHtml(o.productTitle || (o.type === 'usdt' ? 'Покупка USDT' : 'Крипто-товар'))}${o.type === 'usdt' ? `<br>$${formatPrice(o.usd)}` : ''}${o.rubAmount ? `<br>${formatPrice(o.rubAmount)} ₽` : ''}${o.details ? `<br><small>${escapeHtml(o.details)}</small>` : ''}<br><small>${escapeHtml(o.buyerEmail || 'Гость')}</small><br><small>Связь: ${escapeHtml(o.buyerContact || '—')}</small></td>
       <td>${escapeHtml(o.network || '—')}</td>
       <td style="max-width:140px;overflow:hidden;text-overflow:ellipsis;" title="${escapeHtml(o.wallet || '—')}"><code style="font-size:0.75rem;">${escapeHtml(o.wallet || '—')}</code></td>
-      <td>${o.tonAmount ? `${formatTon(o.tonAmount)} TON` : (o.rubAmount ? `${formatPrice(o.rubAmount)} ₽` : '—')}</td>
+      <td>${o.tonAmount ? `${formatTon(o.tonAmount)} GRAM` : (o.rubAmount ? `${formatPrice(o.rubAmount)} ₽` : '—')}</td>
       <td>${statusRu[o.status] || o.status}</td>
       <td style="white-space:nowrap;">
         ${o.status === 'new' && o.type === 'service' ? `<button class="btn btn-primary" style="padding:4px 8px;font-size:0.8rem;" onclick="completeServiceOrder('${o.id}')">Выполнено</button>` : ''}
@@ -547,10 +547,10 @@ window.verifyOrderTon = async function(id) {
     if (index >= 0) orders[index] = updated;
     renderOrdersTable();
     renderMyOrders();
-    if (updated.status === 'paid' || updated.status === 'usdt_sent') showToast('TON-платёж подтверждён сервером по блокчейну', 'success');
+    if (updated.status === 'paid' || updated.status === 'usdt_sent') showToast('GRAM-платёж подтверждён сервером по блокчейну', 'success');
     else showToast('Транзакция с точной суммой и MEMO пока не найдена', 'error');
   } catch (error) {
-    showToast('Ошибка проверки TON: ' + (error.message || 'неизвестная ошибка'), 'error');
+    showToast('Ошибка проверки GRAM: ' + (error.message || 'неизвестная ошибка'), 'error');
   }
 };
 
@@ -634,6 +634,8 @@ async function requestAccountPasswordReset() {
   }
 }
 
+function depositNetworkLabel(network) { return network === 'TON' ? 'GRAM' : network; }
+
 function depositStatusLabel(status) {
   return ({ awaiting_payment: 'Ожидает перевода', pending_verification: 'Хэш отправлен — ожидает проверки', credited: 'Зачислено', verified: 'Зачислено', rejected: 'Отклонено', expired: 'Истекла' })[status] || status;
 }
@@ -647,7 +649,7 @@ async function loadMoreUserDeposits() {
     const query = new URLSearchParams({ limit: '50', before: JSON.stringify(userDepositsBefore) });
     appendDepositFilters(query, 'userDeposit');
     const data = await apiRequest('/api/deposits?' + query.toString());
-    const html = (data.deposits || []).map(d => `<article style="padding:12px;border:1px solid var(--border);border-radius:9px;background:rgba(0,0,0,.12);"><strong>${escapeHtml(d.asset)} · ${escapeHtml(d.network)} — ${escapeHtml(d.paymentAmount || d.amount)} к оплате</strong><span style="margin-left:8px;color:var(--text-muted);font-size:.8rem;">${escapeHtml(depositStatusLabel(d.status))}</span>${d.txHash ? '<p><code style="overflow-wrap:anywhere;">'+escapeHtml(d.txHash)+'</code></p>' : ''}${d.status === 'pending_verification' && d.network === 'TON' && d.asset === 'TON' ? '<button type="button" class="btn btn-outline" data-deposit-verify="'+escapeHtml(d.id)+'" style="margin-top:8px;">Проверить ещё раз</button>' : ''}</article>`).join('');
+    const html = (data.deposits || []).map(d => `<article style="padding:12px;border:1px solid var(--border);border-radius:9px;background:rgba(0,0,0,.12);"><strong>${${escapeHtml(d.asset === 'TON' ? 'GRAM' : d.asset)} · ${escapeHtml(depositNetworkLabel(d.network))} — ${escapeHtml(d.paymentAmount || d.amount)} к оплате</strong><span style="margin-left:8px;color:var(--text-muted);font-size:.8rem;">${escapeHtml(depositStatusLabel(d.status))}</span>${d.txHash ? '<p><code style="overflow-wrap:anywhere;">'+escapeHtml(d.txHash)+'</code></p>' : ''}${d.status === 'pending_verification' && d.network === 'TON' && d.asset === 'TON' ? '<button type="button" class="btn btn-outline" data-deposit-verify="'+escapeHtml(d.id)+'" style="margin-top:8px;">Проверить ещё раз</button>' : ''}</article>`).join('');
     list.insertAdjacentHTML('beforeend', html);
     userDepositsBefore = data.nextBefore || null;
     button.style.display = userDepositsBefore ? '' : 'none';
@@ -669,7 +671,7 @@ async function loadDepositPanel() {
     const tonWhole = tonAtomic / 1000000000n;
     const tonFraction = (tonAtomic % 1000000000n).toString().padStart(9, '0').replace(/0+$/, '');
     const balanceNode = document.getElementById('accountDepositBalances');
-    if (balanceNode) balanceNode.textContent = 'Баланс TON: ' + tonWhole.toString() + (tonFraction ? '.' + tonFraction : '') + ' TON';
+    if (balanceNode) balanceNode.textContent = 'Баланс GRAM: ' + tonWhole.toString() + (tonFraction ? '.' + tonFraction : '') + ' GRAM';
     const wallets = (Array.isArray(config.depositWallets) ? config.depositWallets : []).filter(w => w.enabled);
     const assetSelect = document.getElementById('depositAssetSelect');
     const networkSelect = document.getElementById('depositNetworkSelect');
@@ -687,7 +689,7 @@ async function loadDepositPanel() {
     status.textContent = pairs.length ? 'Доступные способы пополнения загружены.' : 'Владелец сайта ещё не настроил адреса для пополнения.';
     list.innerHTML = (data.deposits || []).map(d => `
       <article style="padding:12px;border:1px solid var(--border);border-radius:9px;background:rgba(0,0,0,.12);">
-        <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;"><strong>${escapeHtml(d.asset)} · ${escapeHtml(d.network)} — ${escapeHtml(d.paymentAmount || d.amount)} к оплате</strong>${d.paymentAmount && d.paymentAmount !== d.amount ? '<div style="font-size:.78rem;color:var(--text-muted);margin-top:4px;">Вы указали: '+escapeHtml(d.amount)+' · Уникальная сумма заявки: '+escapeHtml(d.paymentAmount)+'</div>' : ''}<span style="font-size:.8rem;color:var(--text-muted);">${escapeHtml(depositStatusLabel(d.status))}</span></div>
+        <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;"><strong>${${escapeHtml(d.asset === 'TON' ? 'GRAM' : d.asset)} · ${escapeHtml(depositNetworkLabel(d.network))} — ${escapeHtml(d.paymentAmount || d.amount)} к оплате</strong>${d.paymentAmount && d.paymentAmount !== d.amount ? '<div style="font-size:.78rem;color:var(--text-muted);margin-top:4px;">Вы указали: '+escapeHtml(d.amount)+' · Уникальная сумма заявки: '+escapeHtml(d.paymentAmount)+'</div>' : ''}<span style="font-size:.8rem;color:var(--text-muted);">${escapeHtml(depositStatusLabel(d.status))}</span></div>
         <p style="font-size:.78rem;color:var(--text-muted);margin:7px 0 3px;">Адрес получателя</p><code style="display:block;overflow-wrap:anywhere;user-select:all;">${escapeHtml(d.address)}</code>
         ${d.memo ? '<p style="font-size:.78rem;color:var(--text-muted);margin:8px 0 3px;">Memo / комментарий — обязательно укажите</p><code style="display:block;overflow-wrap:anywhere;user-select:all;">'+escapeHtml(d.memo)+'</code>' : ''}
         ${d.txHash ? '<p style="font-size:.78rem;color:var(--text-muted);margin:8px 0 3px;">Хэш транзакции</p><code style="display:block;overflow-wrap:anywhere;">'+escapeHtml(d.txHash)+'</code>' : ''}
