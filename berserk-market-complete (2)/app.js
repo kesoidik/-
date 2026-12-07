@@ -686,7 +686,8 @@ async function loadDepositPanel() {
         ${d.memo ? '<p style="font-size:.78rem;color:var(--text-muted);margin:8px 0 3px;">Memo / комментарий — обязательно укажите</p><code style="display:block;overflow-wrap:anywhere;user-select:all;">'+escapeHtml(d.memo)+'</code>' : ''}
         ${d.txHash ? '<p style="font-size:.78rem;color:var(--text-muted);margin:8px 0 3px;">Хэш транзакции</p><code style="display:block;overflow-wrap:anywhere;">'+escapeHtml(d.txHash)+'</code>' : ''}
         ${d.status === 'awaiting_payment' ? '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;"><input data-deposit-hash="'+escapeHtml(d.id)+'" maxlength="160" placeholder="Хэш транзакции" style="flex:1;min-width:190px;padding:9px;background:rgba(255,255,255,.06);border:1px solid var(--border);border-radius:8px;color:var(--text);"><button type="button" class="btn btn-outline" data-deposit-submit="'+escapeHtml(d.id)+'">Я оплатил</button></div>' : ''}
-        ${d.status === 'pending_verification' ? '<p style="font-size:.78rem;color:var(--warning,#f0b44d);margin:8px 0 0;">Платёж ещё не проверен. Баланс не пополнен.</p>' : ''}
+         \${d.status === 'pending_verification' ? '<p style="font-size:.78rem;color:var(--warning,#f0b44d);margin:8px 0 0;">Платёж ожидает независимой проверки. Баланс пока не пополнен.</p>' + (d.network === 'TON' && d.asset === 'TON' ? '<button type="button" class="btn btn-outline" data-deposit-verify="'+escapeHtml(d.id)+'" style="margin-top:8px;">Проверить ещё раз</button>' : '') : ''}
+         \${d.status === 'verified' ? '<p style="font-size:.78rem;color:var(--success,#55c98a);margin:8px 0 0;">Платёж подтверждён, средства зачислены.</p>' : ''}
       </article>`).join('') || '<p class="empty-state">Заявок на пополнение пока нет.</p>';
     userDepositsBefore = data.nextBefore || null;
     const historyMore = document.getElementById('depositHistoryMoreBtn');
@@ -713,6 +714,15 @@ async function createDepositRequest() {
   } catch (error) { showToast(error.message || 'Не удалось создать заявку', 'error'); }
   finally { button.disabled = false; }
 }
+async function retryDepositVerification(id, button) {
+  button.disabled = true;
+  try {
+    const result = await apiRequest('/api/deposits/' + encodeURIComponent(id) + '/verify', { method: 'POST', body: '{}' });
+    showToast(result.message || (result.credited ? 'Платёж подтверждён и зачислен.' : 'Транзакция пока не подтверждена.'), result.credited ? 'success' : 'info');
+    await loadDepositPanel();
+  } catch (error) { showToast(error.message || 'Не удалось проверить транзакцию', 'error'); }
+  finally { button.disabled = false; }
+}
 async function submitDepositHash(id, button) {
   const input = document.querySelector('[data-deposit-hash="' + CSS.escape(id) + '"]');
   button.disabled = true;
@@ -732,6 +742,8 @@ function setupAccount() {
   document.getElementById('depositAssetSelect')?.addEventListener('change', loadDepositPanel);
   document.getElementById('depositNetworkSelect')?.addEventListener('change', () => {});
   document.getElementById('depositRequestsList')?.addEventListener('click', event => {
+    const verifyButton = event.target.closest('button[data-deposit-verify]');
+    if (verifyButton) { retryDepositVerification(verifyButton.getAttribute('data-deposit-verify'), verifyButton); return; }
     const button = event.target.closest('button[data-deposit-submit]');
     if (button) submitDepositHash(button.getAttribute('data-deposit-submit'), button);
   });
