@@ -975,14 +975,29 @@ function getTonAddress() {
 }
 const DEPOSIT_NETWORKS = ['SOL', 'ETH', 'BNB', 'TRX', 'TON', 'BASE'];
 const DEPOSIT_ASSETS = ['USDT', 'USDC', 'GRAM', 'TON', 'SOL', 'ETH', 'BNB', 'TRX'];
+const OFFICIAL_TOKEN_CONTRACTS = Object.freeze({
+  'TON:USDT': { address: 'EQCxE6mUtQJKFnGfaROTKOt1lZbDiiX1kCixRv7Nw2Id_sDs', decimals: 6 },
+  'SOL:USDT': { address: 'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB', decimals: 6 },
+  'SOL:USDC': { address: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', decimals: 6 },
+  'TRX:USDT': { address: 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t', decimals: 6 },
+  'ETH:USDT': { address: '0xdac17f958d2ee523a2206206994597c13d831ec7', decimals: 6 },
+  'ETH:USDC': { address: '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48', decimals: 6 },
+  'BASE:USDC': { address: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913', decimals: 6 }
+});
+function officialTokenConfigMatches(network, asset, address, decimals) {
+  const expected = OFFICIAL_TOKEN_CONTRACTS[network + ':' + asset];
+  if (!expected || Number(decimals) !== expected.decimals) return false;
+  const actual = String(address || '').trim();
+  if (network === 'TON') return canonicalTonAddress(actual) === canonicalTonAddress(expected.address);
+  if (network === 'TRX') return tronBase58ToHex(actual) === tronBase58ToHex(expected.address);
+  if (network === 'SOL') return actual === expected.address;
+  return actual.toLowerCase() === expected.address.toLowerCase();
+}
 function depositAssetDecimals(network, asset) {
-  if (asset === 'TON' || asset === 'SOL') return 9;
+  if ((network === 'TON' && (asset === 'GRAM' || asset === 'TON')) || asset === 'SOL') return 9;
   if (asset === 'ETH' || asset === 'BNB') return 18;
   if (asset === 'TRX') return 6;
-  if (asset === 'USDT' || asset === 'USDC') {
-    // Common deployed token precisions by network. The verifier must still validate the configured token contract/mint.
-    return network === 'BNB' ? 18 : 6;
-  }
+  if (asset === 'USDT' || asset === 'USDC') return OFFICIAL_TOKEN_CONTRACTS[network + ':' + asset]?.decimals ?? (() => { throw Object.assign(new Error('Этот токен официально не поддерживается в выбранной сети'), { status: 400 }); })();
   throw Object.assign(new Error('Точность этого актива пока не настроена'), { status: 400 });
 }
 function decimalAmountToAtomic(value, decimals) {
@@ -1402,7 +1417,7 @@ async function verifyTonJettonDeposit(depositId, userId) {
   if (deposit.status !== 'pending_verification' || !deposit.tx_hash) {
     throw Object.assign(new Error('Заявка ещё не ожидает проверки транзакции'), { status: 409 });
   }
-  if (deposit.network !== 'TON' || !['GRAM','USDT','USDC'].includes(deposit.asset)) {
+  if (deposit.network !== 'TON' || !['USDT','USDC'].includes(deposit.asset)) {
     return { verified: false, credited: false, status: 'pending_verification', message: 'Автопроверка для этой пары сети и актива ещё не подключена.' };
   }
 
@@ -1506,7 +1521,7 @@ async function verifyTonNativeDeposit(depositId, userId) {
   if (deposit.status !== 'pending_verification' || !deposit.tx_hash) {
     throw Object.assign(new Error('Заявка ещё не ожидает проверки транзакции'), { status: 409 });
   }
-  if (deposit.network !== 'TON' || deposit.asset !== 'TON') {
+  if (deposit.network !== 'TON' || !['GRAM','TON'].includes(deposit.asset)) {
     return { verified: false, credited: false, status: 'pending_verification', message: 'Автопроверка для этой пары сети и актива ещё не подключена.' };
   }
 
@@ -1577,21 +1592,20 @@ async function verifyTonNativeDeposit(depositId, userId) {
   }
 }
 function isValidDepositWalletConfig(network, asset, wallet) {
-  const nativeAsset = { TON: 'TON', SOL: 'SOL', ETH: 'ETH', BNB: 'BNB', BASE: 'ETH', TRX: 'TRX' }[network];
+  const nativeAsset = { TON: asset === 'GRAM' || asset === 'TON' ? asset : null, SOL: 'SOL', ETH: 'ETH', BNB: 'BNB', BASE: 'ETH', TRX: 'TRX' }[network];
   const recipientValid = network === 'TON'
     ? !!canonicalTonAddress(wallet?.address || '')
     : network === 'TRX' ? !!tronBase58ToHex(wallet?.address || '')
       : validateWallet(wallet?.address || '', network);
   if (!recipientValid) return false;
-  if (['GRAM','USDT','USDC'].includes(asset)) {
-    if (asset === 'GRAM' && network !== 'TON') return false;
+  if (asset === 'GRAM') return network === 'TON' && Number(wallet?.decimals ?? 9) === 9 && !wallet?.tokenAddress;
+  if (['USDT','USDC'].includes(asset)) {
     const tokenAddressValid = network === 'TON'
       ? !!canonicalTonAddress(wallet?.tokenAddress || '')
       : network === 'TRX' ? !!tronBase58ToHex(wallet?.tokenAddress || '')
         : validateWallet(wallet?.tokenAddress || '', network);
     const decimals = wallet?.decimals;
-    return tokenAddressValid && decimals !== undefined && decimals !== null && decimals !== ''
-      && Number.isInteger(Number(decimals)) && Number(decimals) >= 0 && Number(decimals) <= 18;
+    return tokenAddressValid && officialTokenConfigMatches(network, asset, wallet?.tokenAddress, decimals);
   }
   return nativeAsset === asset;
 }
@@ -1951,7 +1965,7 @@ async function routeApi(req, res, url) {
         const verification = deposit.network === 'TRX' ? await verifyTronDeposit(deposit.id, user.id)
           : ['ETH','BNB','BASE'].includes(deposit.network) ? await verifyEvmDeposit(deposit.id, user.id)
             : deposit.network === 'SOL' ? await verifySolanaDeposit(deposit.id, user.id)
-              : deposit.asset === 'TON' ? await verifyTonNativeDeposit(deposit.id, user.id) : await verifyTonJettonDeposit(deposit.id, user.id);
+              : ['GRAM','TON'].includes(deposit.asset) ? await verifyTonNativeDeposit(deposit.id, user.id) : await verifyTonJettonDeposit(deposit.id, user.id);
         return sendJson(res, verification.verified ? 200 : 202, { ok: true, ...verification });
       } catch (error) {
         return sendJson(res, 202, { ok: true, status: 'pending_verification', credited: false,
@@ -1968,7 +1982,7 @@ async function routeApi(req, res, url) {
     try {
       const depositForVerify = db.prepare('SELECT network,asset FROM deposit_requests WHERE id=? AND user_id=?').get(depositVerifyMatch[1], user.id);
       if (!depositForVerify) return sendJson(res, 404, { error: 'Заявка не найдена' });
-      const verification = depositForVerify.network === 'TON' && depositForVerify.asset === 'TON'
+      const verification = depositForVerify.network === 'TON' && ['GRAM','TON'].includes(depositForVerify.asset)
         ? await verifyTonNativeDeposit(depositVerifyMatch[1], user.id)
         : depositForVerify.network === 'TON' && ['GRAM','USDT','USDC'].includes(depositForVerify.asset)
           ? await verifyTonJettonDeposit(depositVerifyMatch[1], user.id)
