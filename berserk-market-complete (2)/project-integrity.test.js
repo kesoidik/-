@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const path = require('node:path');
-const read = name => fs.readFileSync(path.join(__dirname, name), 'utf8').replace(/^\\uFEFF/, '');
+const read = name => fs.readFileSync(path.join(__dirname, name), 'utf8');
 
 test('server and browser application parse as JavaScript', () => {
   for (const file of ['server.js','app.js','ton-raw-deposit-verifier.js']) assert.doesNotThrow(() => new vm.Script(read(file), { filename: file }));
@@ -26,5 +26,6 @@ test('deposit and admin endpoints remain wired to the frontend', () => {
     assert.ok(app.includes(route), 'missing frontend call ' + route);
   }
   assert.ok(app.includes('function depositNetworkLabel(network)'), 'missing GRAM display-label helper');
+  assert.ok(app.includes('const ownOrders = orders;'), 'order history must use server-scoped user_id results');
   assert.match(app, /data-deposit-verify/);
 });

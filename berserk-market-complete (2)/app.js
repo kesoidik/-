@@ -1656,7 +1656,9 @@ function renderMyOrders() {
   if (!container) return;
   if (!currentUser) { container.innerHTML = '<p class="empty-state">Оформлять заказы можно без аккаунта. Войдите или зарегистрируйтесь, чтобы привязать гостевые заказы к профилю и видеть историю покупок.</p>'; return; }
   const statusRu = { new: 'Заявка принята', awaiting_payment: 'Ожидает оплату GRAM', paid: 'GRAM получен · ожидает выдачи', usdt_sent: 'Токен отправлен', completed: 'Выполнено', cancelled: 'Отменён' };
-  const ownOrders = currentUser.isAdmin ? orders : orders.filter(order => order.buyerEmail === currentUser.email);
+  // GET /api/orders is already scoped by immutable user_id (and the guest-order token).
+  // Do not filter by mutable email: that would hide guest-linked orders from the account.
+  const ownOrders = orders;
   if (!ownOrders.length) { container.innerHTML = '<p class="empty-state">У вас пока нет заказов.</p>'; return; }
   container.innerHTML = `<div class="admin-table-wrap glass"><table class="admin-table"><thead><tr><th>Заказ</th><th>Товар</th><th>Сеть</th><th>Сумма GRAM</th><th>Статус</th><th>История</th></tr></thead><tbody>${ownOrders.map(order => `<tr><td><code>${escapeHtml(order.id)}</code></td><td>${escapeHtml(order.productTitle || (order.type === 'usdt' ? 'USDT' : 'Крипто-заказ'))}${order.details ? `<br><small>${escapeHtml(order.details)}</small>` : ''}</td><td>${escapeHtml(depositNetworkLabel(order.network || '—'))}</td><td>${order.tonAmount ? `${formatTon(order.tonAmount)} GRAM` : (order.rubAmount ? `${formatPrice(order.rubAmount)} ₽` : '—')}</td><td>${statusRu[order.status] || escapeHtml(order.status)}</td><td><button class="btn btn-outline" style="padding:4px 8px;font-size:0.8rem;" onclick="showOrderHistory('${order.id}')">Открыть</button></td></tr>`).join('')}</tbody></table></div>`;
 }
