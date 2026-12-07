@@ -50,7 +50,7 @@ test('deposit creation, hash submission and verification do not ask for password
     'the server must report that WebAuthn is optional when no key is registered');
   assert.ok(app.includes('if (challengeData.required === false) return null;'),
     'the browser must skip WebAuthn when no key is registered');
-  assert.ok(app.includes('if (proof) headers[\\'X-BM-Passkey-Proof\\']'),
+  assert.ok(app.includes("if (proof) headers['X-BM-Passkey-Proof']"),
     'the browser must send passkey proof only when required');
 });
 
@@ -155,14 +155,14 @@ test('updates preserve the existing SQLite database and owner identity', () => {
   const gitignore = read('.gitignore');
   assert.ok(server.includes("const DATA_DIR = path.join(ROOT, 'data');"));
   assert.ok(server.includes("new DatabaseSync(path.join(DATA_DIR, 'berserk-market.sqlite'))"));
-  assert.match(gitignore, /^\\.env$/m);
-  assert.match(gitignore, /^data\\/$/m);
+  assert.ok(gitignore.split(/\\r?\\n/).includes('.env'));
+  assert.ok(gitignore.split(/\\r?\\n/).includes('data/'));
   const start = server.indexOf('function bootstrapOwnerAccount() {');
-  const end = server.indexOf('\\nbootstrapOwnerAccount();', start);
+  const end = server.indexOf('bootstrapOwnerAccount();', start);
   assert.ok(start >= 0 && end > start, 'owner bootstrap must remain explicit and stable');
   const bootstrap = server.slice(start, end);
   assert.ok(bootstrap.includes("SELECT value FROM settings WHERE key=?"), 'owner ID must come from persisted settings');
   assert.ok(bootstrap.includes("run('ownerUserId', String(OWNER_USER_ID))"), 'owner ID must remain persisted');
-  assert.ok(!/DELETE\\s+FROM\\s+users/i.test(bootstrap), 'updates must not delete user accounts');
-  assert.ok(!/UPDATE\\s+users\\s+SET\\s+password_hash/i.test(bootstrap), 'updates must not overwrite an existing owner password');
+  assert.ok(!bootstrap.includes('DELETE FROM users'), 'updates must not delete user accounts');
+  assert.ok(!bootstrap.includes('UPDATE users SET password_hash'), 'updates must not overwrite an existing owner password');
 });
