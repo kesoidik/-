@@ -133,6 +133,44 @@ db.exec(`
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS deposit_requests (
+    id TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    network TEXT NOT NULL,
+    asset TEXT NOT NULL,
+    wallet_address TEXT NOT NULL,
+    amount TEXT NOT NULL,
+    memo TEXT,
+    status TEXT NOT NULL DEFAULT 'awaiting_payment',
+    tx_hash TEXT,
+    created_at INTEGER NOT NULL,
+    submitted_at INTEGER,
+    verified_at INTEGER,
+    rejection_reason TEXT
+  );
+  CREATE INDEX IF NOT EXISTS idx_deposit_requests_user ON deposit_requests(user_id, created_at DESC);
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_deposit_tx_unique ON deposit_requests(network, tx_hash) WHERE tx_hash IS NOT NULL;
+  CREATE TABLE IF NOT EXISTS account_balances (
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    asset TEXT NOT NULL,
+    amount_atomic TEXT NOT NULL DEFAULT '0',
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY(user_id, asset)
+  );
+  CREATE TABLE IF NOT EXISTS balance_ledger (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    asset TEXT NOT NULL,
+    amount_atomic TEXT NOT NULL,
+    entry_type TEXT NOT NULL,
+    reference_id TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    UNIQUE(entry_type, reference_id)
+  );
+  CREATE TRIGGER IF NOT EXISTS balance_ledger_no_update
+    BEFORE UPDATE ON balance_ledger BEGIN SELECT RAISE(ABORT, 'balance ledger is immutable'); END;
+  CREATE TRIGGER IF NOT EXISTS balance_ledger_no_delete
+    BEFORE DELETE ON balance_ledger BEGIN SELECT RAISE(ABORT, 'balance ledger is immutable'); END;
 `);
 
 // BERSERK_SESSION_MANAGEMENT_V1: extend sessions without deleting existing rows.
@@ -1103,6 +1141,58 @@ async function routeApi(req, res, url) {
     db.prepare('UPDATE users SET deposit_instructions_dismissed_at=COALESCE(deposit_instructions_dismissed_at, ?) WHERE id=?')
       .run(Date.now(), user.id);
     return sendJson(res, 200, { ok: true, dismissed: true });
+  }
+
+  // BERSERK_DEPOSITS_V1: create requests and record tx hashes; crediting is disabled until a chain verifier approves them.
+  if (pathname === '/api/deposits' && method === 'GET') {
+    requireAuth(user);
+    checkRateLimit(req, 'deposits-list', 30, 60_000);
+    const rows = db.prepare(`SELECT id,network,asset,wallet_address AS address,amount,memo,status,tx_hash AS txHash,created_at AS createdAt,submitted_at AS submittedAt
+      FROM deposit_requests WHERE user_id=? ORDER BY created_at DESC LIMIT 50`).all(user.id);
+    const balances = db.prepare('SELECT asset,amount_atomic AS amountAtomic,updated_at AS updatedAt FROM account_balances WHERE user_id=? ORDER BY asset').all(user.id);
+    return sendJson(res, 200, { deposits: rows, balances });
+  }
+  if (pathname === '/api/deposits' && method === 'POST') {
+    requireAuth(user);
+    checkRateLimit(req, 'deposits-create', 8, 60_000);
+    const body = await readBody(req, 4000);
+    const network = String(body.network || '').trim().toUpperCase();
+    const asset = String(body.asset || '').trim().toUpperCase();
+    const amount = String(body.amount ?? '').trim();
+    if (!DEPOSIT_NETWORKS.includes(network) || !DEPOSIT_ASSETS.includes(asset)) return sendJson(res, 400, { error: 'Выберите поддерживаемую сеть и актив' });
+    if (!/^(?:0|[1-9]\\d{0,11})(?:\\.\\d{1,18})?$/.test(amount) || !/[1-9]/.test(amount)) return sendJson(res, 400, { error: 'Укажите корректную сумму' });
+    const wallet = getDepositWallets().find(item => item.enabled && item.network === network && item.asset === asset);
+    if (!wallet) return sendJson(res, 400, { error: 'Пополнение этим активом в выбранной сети сейчас недоступно' });
+    const id = 'DEP-' + crypto.randomBytes(10).toString('hex').toUpperCase();
+    const memo = ['TON','SOL'].includes(network) ? 'BM-' + crypto.randomBytes(9).toString('hex').toUpperCase() : null;
+    const createdAt = Date.now();
+    db.prepare(`INSERT INTO deposit_requests(id,user_id,network,asset,wallet_address,amount,memo,status,created_at)
+      VALUES(?,?,?,?,?,?,?,'awaiting_payment',?)`).run(id, user.id, network, asset, wallet.address, amount, memo, createdAt);
+    logSecurityEvent(req, user.id, 'deposit_request_created', { depositId: id, network, asset });
+    return sendJson(res, 201, { deposit: { id, network, asset, address: wallet.address, amount, memo, status: 'awaiting_payment', createdAt },
+      verification: 'Транзакция не проверена. Баланс не пополнен.' });
+  }
+  const depositTxMatch = pathname.match(/^\\/api\\/deposits\\/([A-Za-z0-9-]+)\\/transaction$/);
+  if (depositTxMatch && method === 'POST') {
+    requireAuth(user);
+    checkRateLimit(req, 'deposit-submit-tx', 6, 60_000);
+    const body = await readBody(req, 4000);
+    const txHash = String(body.txHash || '').trim();
+    if (txHash.length < 32 || txHash.length > 160 || !/^[A-Za-z0-9_-]+$/.test(txHash)) return sendJson(res, 400, { error: 'Проверьте хэш транзакции' });
+    const deposit = db.prepare('SELECT id,network,status,tx_hash FROM deposit_requests WHERE id=? AND user_id=?').get(depositTxMatch[1], user.id);
+    if (!deposit) return sendJson(res, 404, { error: 'Заявка не найдена' });
+    if (deposit.status !== 'awaiting_payment') return sendJson(res, 409, { error: 'Для этой заявки хэш уже отправлен или заявка закрыта' });
+    try {
+      const result = db.prepare(`UPDATE deposit_requests SET tx_hash=?,status='pending_verification',submitted_at=?
+        WHERE id=? AND user_id=? AND status='awaiting_payment' AND tx_hash IS NULL`).run(txHash, Date.now(), deposit.id, user.id);
+      if (Number(result.changes) !== 1) return sendJson(res, 409, { error: 'Заявка уже была обновлена' });
+    } catch (error) {
+      if ((Number(error?.errcode) & 0xff) === 19) return sendJson(res, 409, { error: 'Этот хэш уже использован в другой заявке' });
+      throw error;
+    }
+    logSecurityEvent(req, user.id, 'deposit_tx_submitted', { depositId: deposit.id, network: deposit.network });
+    return sendJson(res, 202, { ok: true, status: 'pending_verification', credited: false,
+      message: 'Хэш сохранён. Автоматическое зачисление отключено до подключения независимой проверки этой сети.' });
   }
 
   // BERSERK_EMAIL_CHANGE_V1: the current address remains active until the target mailbox proves ownership.
