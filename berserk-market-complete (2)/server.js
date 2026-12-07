@@ -7,6 +7,7 @@ const crypto = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
 const { generateRegistrationOptions, verifyRegistrationResponse, generateAuthenticationOptions, verifyAuthenticationResponse } = require('@simplewebauthn/server');
 const nodemailer = require('nodemailer');
+const { verifyNativeGramTrace } = require('./ton-raw-deposit-verifier');
 
 // Tiny .env reader (no extra runtime dependencies required).
 const ENV_PATH = path.join(__dirname, '.env');
@@ -994,19 +995,81 @@ async function verifyTonJettonDeposit(depositId, userId) {
   };
 }
 async function verifyTonNativeDeposit(depositId, userId) {
-  const deposit = db.prepare(`SELECT id,user_id,network,asset,status,tx_hash
+  const deposit = db.prepare(`SELECT id,user_id,network,asset,wallet_address,amount,payment_amount,memo,status,tx_hash,created_at
     FROM deposit_requests WHERE id=? AND user_id=?`).get(depositId, userId);
   if (!deposit) throw Object.assign(new Error('Заявка не найдена'), { status: 404 });
   if (deposit.status === 'verified') return { verified: true, credited: true, status: 'verified' };
   if (deposit.status !== 'pending_verification' || !deposit.tx_hash) {
     throw Object.assign(new Error('Заявка ещё не ожидает проверки транзакции'), { status: 409 });
   }
-  return {
-    verified: false,
-    credited: false,
-    status: 'pending_verification',
-    message: 'Автозачисление GRAM временно отключено: требуется сопоставить исходящее сообщение, входящее сообщение получателя и успешное завершение обеих транзакций. Средства не зачислены.'
-  };
+  if (deposit.network !== 'TON' || deposit.asset !== 'TON') {
+    return { verified: false, credited: false, status: 'pending_verification', message: 'Автопроверка для этой пары сети и актива ещё не подключена.' };
+  }
+
+  const endpoint = `https://tonapi.io/v2/traces/${encodeURIComponent(deposit.tx_hash)}`;
+  const headers = { Accept: 'application/json' };
+  if (process.env.TONAPI_TOKEN) headers.Authorization = 'Bearer ' + process.env.TONAPI_TOKEN;
+  const response = await fetch(endpoint, { headers, signal: AbortSignal.timeout(12000) });
+  if (response.status === 404) {
+    return { verified: false, credited: false, status: 'pending_verification', message: 'Транзакция пока не найдена в GRAM. Средства не зачислены; повторите проверку позже.' };
+  }
+  if (!response.ok) throw Object.assign(new Error(`Провайдер GRAM вернул HTTP ${response.status}`), { status: 502 });
+  const payload = await response.json();
+  // TonAPI exposes the trace tree and the raw transaction map as sibling fields.
+  // Merge both so verification never falls back to classified actions.
+  const trace = payload && typeof payload === 'object'
+    ? { ...payload, ...(payload.trace && typeof payload.trace === 'object' ? payload.trace : {}) }
+    : null;
+  const rawCheck = verifyNativeGramTrace(trace, deposit, canonicalTonAddress);
+  if (!rawCheck.verified) {
+    return {
+      verified: false,
+      credited: false,
+      status: 'pending_verification',
+      message: 'В исходных транзакциях GRAM пока не подтверждены точный перевод, memo и успешное зачисление на кошелёк. Средства не зачислены.'
+    };
+  }
+
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    const current = db.prepare('SELECT status,tx_hash,payment_amount,amount FROM deposit_requests WHERE id=? AND user_id=?').get(deposit.id, userId);
+    if (!current) throw new Error('Deposit disappeared during verification');
+    if (current.status === 'verified') {
+      db.exec('COMMIT;');
+      return { verified: true, credited: true, status: 'verified' };
+    }
+    if (current.status !== 'pending_verification' || current.tx_hash !== deposit.tx_hash) {
+      db.exec('ROLLBACK;');
+      return { verified: false, credited: false, status: current.status, message: 'Заявка изменилась во время проверки. Обновите историю.' };
+    }
+    const existingLedger = db.prepare("SELECT id FROM balance_ledger WHERE entry_type='deposit' AND reference_id=?").get(deposit.id);
+    if (existingLedger) throw new Error('Deposit ledger exists before verified status');
+    const amountAtomic = decimalAmountToAtomic(String(current.payment_amount || current.amount), 9);
+    const balance = db.prepare('SELECT amount_atomic FROM account_balances WHERE user_id=? AND asset=?').get(userId, 'TON');
+    const nextBalance = BigInt(balance?.amount_atomic || '0') + amountAtomic;
+    const now = Date.now();
+    db.prepare(`INSERT INTO balance_ledger(user_id,asset,amount_atomic,entry_type,reference_id,created_at)
+      VALUES(?,?,?,?,?,?)`).run(userId, 'TON', amountAtomic.toString(), 'deposit', deposit.id, now);
+    db.prepare(`INSERT INTO account_balances(user_id,asset,amount_atomic,updated_at) VALUES(?,?,?,?)
+      ON CONFLICT(user_id,asset) DO UPDATE SET amount_atomic=excluded.amount_atomic,updated_at=excluded.updated_at`)
+      .run(userId, 'TON', nextBalance.toString(), now);
+    const changed = db.prepare("UPDATE deposit_requests SET status='verified',verified_at=? WHERE id=? AND user_id=? AND status='pending_verification' AND tx_hash=?")
+      .run(now, deposit.id, userId, deposit.tx_hash);
+    if (Number(changed.changes) !== 1) throw new Error('Deposit status transition conflict');
+    db.exec('COMMIT;');
+    return {
+      verified: true,
+      credited: true,
+      status: 'verified',
+      creditedAmount: atomicToDecimal(amountAtomic, 9),
+      asset: 'TON',
+      senderTransactionHash: rawCheck.senderTransactionHash,
+      recipientTransactionHash: rawCheck.recipientTransactionHash
+    };
+  } catch (error) {
+    try { db.exec('ROLLBACK;'); } catch {}
+    throw error;
+  }
 }
 function cleanDepositWallets(raw) {
   if (!Array.isArray(raw) || raw.length > 30) throw Object.assign(new Error('Добавьте не более 30 адресов'), { status: 400 });
