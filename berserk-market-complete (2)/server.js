@@ -1514,7 +1514,7 @@ function cleanDepositWallets(raw) {
     const asset = String(item?.asset || '').trim().toUpperCase();
     const address = String(item?.address || '').trim();
     const tokenAddress = String(item?.tokenAddress || '').trim();
-    const assetDecimals = item?.decimals === undefined || item?.decimals === '' ? null : Number(item.decimals);
+    const assetDecimals = item?.decimals === undefined || item?.decimals === null || item?.decimals === '' ? null : Number(item.decimals);
     if (!DEPOSIT_NETWORKS.includes(network)) throw Object.assign(new Error('Неизвестная сеть в адресе №' + (index + 1)), { status: 400 });
     if (!DEPOSIT_ASSETS.includes(asset)) throw Object.assign(new Error('Неизвестный актив в адресе №' + (index + 1)), { status: 400 });
     if (!validateWallet(address, network)) throw Object.assign(new Error('Некорректный адрес ' + network + ' в записи №' + (index + 1)), { status: 400 });
