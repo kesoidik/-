@@ -177,6 +177,8 @@ db.exec(`
 
 // BERSERK_DEPOSIT_PAYMENT_AMOUNT_V1: add a nullable exact-payment field for existing databases.
 const depositColumnNames = new Set(db.prepare('PRAGMA table_info(deposit_requests)').all().map(column => column.name));
+if (!depositColumnNames.has('token_address')) db.exec('ALTER TABLE deposit_requests ADD COLUMN token_address TEXT');
+if (!depositColumnNames.has('asset_decimals')) db.exec('ALTER TABLE deposit_requests ADD COLUMN asset_decimals INTEGER');
 if (!depositColumnNames.has('payment_amount')) {
   db.exec('ALTER TABLE deposit_requests ADD COLUMN payment_amount TEXT');
 }
@@ -990,6 +992,79 @@ function flattenTonTraceActions(actions, out = []) {
   }
   return out;
 }
+function tonActionAddress(value) {
+  if (value && typeof value === 'object') value = value.address || value.user_friendly || '';
+  return canonicalTonAddress(value || '');
+}
+async function verifyTonJettonDeposit(depositId, userId) {
+  const deposit = db.prepare(`SELECT id,user_id,network,asset,wallet_address,amount,payment_amount,memo,status,tx_hash,created_at,token_address,asset_decimals
+    FROM deposit_requests WHERE id=? AND user_id=?`).get(depositId, userId);
+  if (!deposit) throw Object.assign(new Error('Заявка не найдена'), { status: 404 });
+  if (deposit.status === 'verified') return { verified: true, credited: true, status: 'verified' };
+  if (deposit.status !== 'pending_verification' || !deposit.tx_hash) throw Object.assign(new Error('Заявка ещё не ожидает проверки транзакции'), { status: 409 });
+  if (deposit.network !== 'TON' || !['USDT','USDC'].includes(deposit.asset)) {
+    return { verified: false, credited: false, status: 'pending_verification', message: 'Автопроверка этой пары сети и актива ещё не подключена.' };
+  }
+  const expectedOwner = canonicalTonAddress(deposit.wallet_address);
+  const expectedMaster = canonicalTonAddress(deposit.token_address);
+  const decimals = Number(deposit.asset_decimals);
+  if (!expectedOwner || !expectedMaster || !Number.isInteger(decimals) || decimals < 0 || decimals > 18 || !deposit.memo) {
+    return { verified: false, credited: false, status: 'pending_verification', message: 'В заявке отсутствуют корректные параметры Jetton для безопасной проверки.' };
+  }
+  const submittedHash = tonHashToHex(deposit.tx_hash);
+  const endpoint = `https://tonapi.io/v2/traces/${encodeURIComponent(deposit.tx_hash)}`;
+  const headers = { Accept: 'application/json' };
+  if (process.env.TONAPI_TOKEN) headers.Authorization = 'Bearer ' + process.env.TONAPI_TOKEN;
+  const response = await fetch(endpoint, { headers, signal: AbortSignal.timeout(12000) });
+  if (response.status === 404) return { verified: false, credited: false, status: 'pending_verification', message: 'Транзакция пока не найдена в TON. Зачисления нет; повторите проверку позже.' };
+  if (!response.ok) throw Object.assign(new Error(`Провайдер TON вернул HTTP ${response.status}`), { status: 502 });
+  const payload = await response.json();
+  const trace = payload?.trace || payload;
+  if (!trace || trace.trace_state !== 'complete' || trace.is_incomplete === true) {
+    return { verified: false, credited: false, status: 'pending_verification', message: 'Цепочка TON ещё не завершена. Средства пока не зачислены.' };
+  }
+  const minTime = Math.floor(Number(deposit.created_at) / 1000) - 60;
+  const actions = flattenTonTraceActions(trace.actions);
+  const matched = actions.find(action => {
+    if (action.type !== 'jetton_transfer' || action.success !== true || action.finality !== 'finalized') return false;
+    const details = action.details || {};
+    const recipient = tonActionAddress(details.recipient || details.destination);
+    const jetton = tonActionAddress(details.jetton?.address || details.jetton_master || details.jetton);
+    if (recipient !== expectedOwner || jetton !== expectedMaster) return false;
+    if (String(details.amount ?? '') !== decimalAmountToAtomic(String(deposit.payment_amount || deposit.amount), decimals).toString()) return false;
+    if (String(details.comment || '').trim() !== String(deposit.memo).trim()) return false;
+    if (Number(action.start_utime || action.end_utime || trace.start_utime || 0) < minTime) return false;
+    const hashes = Array.isArray(action.transactions) ? action.transactions : [];
+    return submittedHash && hashes.some(hash => tonHashToHex(hash) === submittedHash);
+  });
+  if (!matched) return { verified: false, credited: false, status: 'pending_verification', message: 'В подтверждённой цепочке TON не найден Jetton-перевод с точным master-контрактом, получателем, суммой, memo и хэшем. Зачисления нет.' };
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    const current = db.prepare('SELECT status,tx_hash,payment_amount,amount,asset_decimals FROM deposit_requests WHERE id=? AND user_id=?').get(deposit.id, userId);
+    if (!current) throw new Error('Deposit disappeared during verification');
+    if (current.status === 'verified') { db.exec('COMMIT;'); return { verified: true, credited: true, status: 'verified' }; }
+    if (current.status !== 'pending_verification' || current.tx_hash !== deposit.tx_hash) {
+      db.exec('ROLLBACK;');
+      return { verified: false, credited: false, status: current.status, message: 'Заявка изменилась во время проверки. Обновите историю.' };
+    }
+    const existing = db.prepare("SELECT id FROM balance_ledger WHERE entry_type='deposit' AND reference_id=?").get(deposit.id);
+    if (existing) throw new Error('Deposit ledger exists before verified status');
+    const amountAtomic = decimalAmountToAtomic(String(current.payment_amount || current.amount), Number(current.asset_decimals));
+    const balance = db.prepare('SELECT amount_atomic FROM account_balances WHERE user_id=? AND asset=?').get(userId, deposit.asset);
+    const nextBalance = BigInt(balance?.amount_atomic || '0') + amountAtomic;
+    const now = Date.now();
+    db.prepare(`INSERT INTO balance_ledger(user_id,asset,amount_atomic,entry_type,reference_id,created_at) VALUES(?,?,?,?,?,?)`)
+      .run(userId, deposit.asset, amountAtomic.toString(), 'deposit', deposit.id, now);
+    db.prepare(`INSERT INTO account_balances(user_id,asset,amount_atomic,updated_at) VALUES(?,?,?,?)
+      ON CONFLICT(user_id,asset) DO UPDATE SET amount_atomic=excluded.amount_atomic,updated_at=excluded.updated_at`)
+      .run(userId, deposit.asset, nextBalance.toString(), now);
+    const changed = db.prepare("UPDATE deposit_requests SET status='verified',verified_at=? WHERE id=? AND user_id=? AND status='pending_verification' AND tx_hash=?")
+      .run(now, deposit.id, userId, deposit.tx_hash);
+    if (Number(changed.changes) !== 1) throw new Error('Deposit status transition conflict');
+    db.exec('COMMIT;');
+    return { verified: true, credited: true, status: 'verified', creditedAmount: atomicToDecimal(amountAtomic, Number(current.asset_decimals)), asset: deposit.asset };
+  } catch (error) { try { db.exec('ROLLBACK;'); } catch {} throw error; }
+}
 async function verifyTonNativeDeposit(depositId, userId) {
   const deposit = db.prepare(`SELECT id,user_id,network,asset,wallet_address,amount,payment_amount,memo,status,tx_hash,created_at
     FROM deposit_requests WHERE id=? AND user_id=?`).get(depositId, userId);
@@ -1087,13 +1162,19 @@ function cleanDepositWallets(raw) {
     const network = String(item?.network || '').trim().toUpperCase();
     const asset = String(item?.asset || '').trim().toUpperCase();
     const address = String(item?.address || '').trim();
+    const tokenAddress = String(item?.tokenAddress || '').trim();
+    const assetDecimals = item?.decimals === undefined || item?.decimals === '' ? null : Number(item.decimals);
     if (!DEPOSIT_NETWORKS.includes(network)) throw Object.assign(new Error('Неизвестная сеть в адресе №' + (index + 1)), { status: 400 });
     if (!DEPOSIT_ASSETS.includes(asset)) throw Object.assign(new Error('Неизвестный актив в адресе №' + (index + 1)), { status: 400 });
     if (!validateWallet(address, network)) throw Object.assign(new Error('Некорректный адрес ' + network + ' в записи №' + (index + 1)), { status: 400 });
+    if (network === 'TON' && ['USDT','USDC'].includes(asset)) {
+      if (!canonicalTonAddress(tokenAddress)) throw Object.assign(new Error('Для TON Jetton укажите корректный адрес master-контракта в записи №' + (index + 1)), { status: 400 });
+      if (!Number.isInteger(assetDecimals) || assetDecimals < 0 || assetDecimals > 18) throw Object.assign(new Error('Укажите точную decimals токена (0–18) в записи №' + (index + 1)), { status: 400 });
+    }
     const key = network + ':' + asset;
     if (seen.has(key)) throw Object.assign(new Error('Адрес для ' + asset + ' в сети ' + network + ' уже добавлен'), { status: 400 });
     seen.add(key);
-    return { network, asset, address, enabled: item?.enabled !== false };
+    return { network, asset, address, ...(tokenAddress ? { tokenAddress } : {}), ...(assetDecimals !== null ? { decimals: assetDecimals } : {}), enabled: item?.enabled !== false };
   });
 }
 function randomOrderId() { return `ORD-${crypto.randomBytes(7).toString('hex').toUpperCase()}`; }
@@ -1382,8 +1463,8 @@ async function routeApi(req, res, url) {
     const memo = ['TON','SOL'].includes(network) ? 'BM-' + crypto.randomBytes(9).toString('hex').toUpperCase() : null;
     const requestedAmount = memo ? paymentAmount : amount;
     const createdAt = Date.now();
-    db.prepare(`INSERT INTO deposit_requests(id,user_id,network,asset,wallet_address,amount,payment_amount,memo,status,created_at)
-      VALUES(?,?,?,?,?,?,?,?,'awaiting_payment',?)`).run(id, user.id, network, asset, wallet.address, requestedAmount, paymentAmount, memo, createdAt);
+    db.prepare(`INSERT INTO deposit_requests(id,user_id,network,asset,wallet_address,amount,payment_amount,memo,status,created_at,token_address,asset_decimals)
+      VALUES(?,?,?,?,?,?,?,?,'awaiting_payment',?,?,?)`).run(id, user.id, network, asset, wallet.address, requestedAmount, paymentAmount, memo, createdAt, wallet.tokenAddress || null, wallet.decimals ?? depositAssetDecimals(network, asset));
     logSecurityEvent(req, user.id, 'deposit_request_created', { depositId: id, network, asset });
     return sendJson(res, 201, { deposit: { id, network, asset, address: wallet.address, amount: requestedAmount, paymentAmount, memo, status: 'awaiting_payment', createdAt },
       verification: 'Транзакция не проверена. Баланс не пополнен.' });
@@ -1409,9 +1490,9 @@ async function routeApi(req, res, url) {
       throw error;
     }
     logSecurityEvent(req, user.id, 'deposit_tx_submitted', { depositId: deposit.id, network: deposit.network });
-    if (deposit.network === 'TON' && deposit.asset === 'TON') {
+    if (deposit.network === 'TON' && ['TON','USDT','USDC'].includes(deposit.asset)) {
       try {
-        const verification = await verifyTonNativeDeposit(deposit.id, user.id);
+        const verification = deposit.asset === 'TON' ? await verifyTonNativeDeposit(deposit.id, user.id) : await verifyTonJettonDeposit(deposit.id, user.id);
         return sendJson(res, verification.verified ? 200 : 202, { ok: true, ...verification });
       } catch (error) {
         return sendJson(res, 202, { ok: true, status: 'pending_verification', credited: false,
@@ -1426,7 +1507,13 @@ async function routeApi(req, res, url) {
     requireAuth(user);
     checkRateLimit(req, 'deposit-verify', 5, 60_000);
     try {
-      const verification = await verifyTonNativeDeposit(depositVerifyMatch[1], user.id);
+      const depositForVerify = db.prepare('SELECT network,asset FROM deposit_requests WHERE id=? AND user_id=?').get(depositVerifyMatch[1], user.id);
+      if (!depositForVerify) return sendJson(res, 404, { error: 'Заявка не найдена' });
+      const verification = depositForVerify.network === 'TON' && depositForVerify.asset === 'TON'
+        ? await verifyTonNativeDeposit(depositVerifyMatch[1], user.id)
+        : depositForVerify.network === 'TON' && ['USDT','USDC'].includes(depositForVerify.asset)
+          ? await verifyTonJettonDeposit(depositVerifyMatch[1], user.id)
+          : { verified: false, credited: false, status: 'pending_verification', message: 'Автопроверка этой сети и актива ещё не подключена.' };
       return sendJson(res, verification.verified ? 200 : 202, { ok: true, ...verification });
     } catch (error) {
       return sendJson(res, error.status || 502, { error: error.message || 'Не удалось проверить транзакцию' });
