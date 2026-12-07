@@ -97,7 +97,7 @@ function verifyNativeGramTrace(trace, deposit, canonicalizeAddress) {
   const senderHash = tonHashToHex(senderTx?.hash || senderKey);
   const senderAddress = canonicalizeAddress(accountAddress(senderTx) || '');
   const senderTime = Number(senderTx?.utime ?? senderTx?.now ?? 0);
-  if (!senderHash || !senderAddress || !successfulOrdinaryTransaction(senderTx)
+  if (!senderHash || senderHash !== submittedHash || !senderAddress || !successfulOrdinaryTransaction(senderTx)
       || !Number.isFinite(senderTime) || senderTime < minTime) {
     return { verified: false, reason: 'sender_transaction_not_successful' };
   }
@@ -125,7 +125,8 @@ function verifyNativeGramTrace(trace, deposit, canonicalizeAddress) {
     const [, recipientTx] = recipientEntry;
     const incoming = recipientTx.in_msg;
     const recipientTime = Number(recipientTx?.utime ?? recipientTx?.now ?? 0);
-    if (!successfulOrdinaryTransaction(recipientTx)
+    const recipientHash = tonHashToHex(recipientTx?.hash || recipientEntry[0]);
+    if (!recipientHash || !successfulOrdinaryTransaction(recipientTx)
         || !Number.isFinite(recipientTime) || recipientTime < senderTime
         || incoming?.bounced === true
         || canonicalizeAddress(incoming?.source || '') !== senderAddress
@@ -138,7 +139,7 @@ function verifyNativeGramTrace(trace, deposit, canonicalizeAddress) {
     return {
       verified: true,
       senderTransactionHash: senderHash,
-      recipientTransactionHash: tonHashToHex(recipientTx?.hash || recipientEntry[0])
+      recipientTransactionHash: recipientHash
     };
   }
 
