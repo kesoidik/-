@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { Address, beginCell } = require('@ton/core');
-const { verifyNativeGramTrace, decodeTonTextComment, decodeJettonTransferNotification, decodeTonStackAddress, verifyJettonNotificationTrace, traceHasMessagePath, verifySolanaTransaction, verifyEvmTransaction, decodeBase58Utf8, decimalToAtomic } = require('./ton-raw-deposit-verifier');
+const { verifyNativeGramTrace, decodeTonTextComment, decodeJettonTransferNotification, decodeTonStackAddress, verifyJettonNotificationTrace, traceHasMessagePath, verifySolanaTransaction, verifyEvmTransaction, verifyTronTransaction, tronBase58ToHex, tronHexToBase58, decodeBase58Utf8, decimalToAtomic } = require('./ton-raw-deposit-verifier');
 
 const senderAddress = '0:' + '1'.repeat(64);
 const recipientAddress = '0:' + '2'.repeat(64);
@@ -121,6 +121,79 @@ function encodeBase58(bytes) {
   return encoded || '1';
 }
 const solanaSignature = encodeBase58(Buffer.alloc(64, 1));
+const tronOwnerHex = '41' + '2'.repeat(40);
+const tronSenderHex = '41' + '3'.repeat(40);
+const tronTokenHex = '41' + '4'.repeat(40);
+const tronOwner = tronHexToBase58(tronOwnerHex);
+const tronToken = tronHexToBase58(tronTokenHex);
+const tronHash = 'cd'.repeat(32);
+const tronTransferTopic = 'ddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
+
+function tronFixture(asset = 'TRX') {
+  const deposit = {
+    network: 'TRX', asset, wallet_address: tronOwner, tx_hash: tronHash,
+    amount: asset === 'TRX' ? '1.5' : '2.5',
+    payment_amount: asset === 'TRX' ? '1.5' : '2.5',
+    created_at: 1700000000000,
+    ...(asset === 'TRX' ? {} : { token_address: tronToken, asset_decimals: 6 })
+  };
+  const transaction = {
+    txID: tronHash,
+    ret: [{ contractRet: 'SUCCESS' }],
+    raw_data: {
+      contract: asset === 'TRX'
+        ? [{ type: 'TransferContract', parameter: { value: { to_address: tronOwnerHex, amount: 1500000 } } }]
+        : [{ type: 'TriggerSmartContract', parameter: { value: { contract_address: tronTokenHex, data: 'a9059cbb' + '0'.repeat(128) } } }]
+    }
+  };
+  const info = {
+    id: tronHash,
+    blockNumber: 100,
+    blockTimeStamp: 1700000001000,
+    ...(asset === 'TRX' ? {} : {
+      receipt: { result: 'SUCCESS' },
+      log: [{
+        address: tronTokenHex,
+        topics: [
+          tronTransferTopic,
+          '0x' + '0'.repeat(24) + tronSenderHex.slice(2),
+          '0x' + '0'.repeat(24) + tronOwnerHex.slice(2)
+        ],
+        data: '0x' + (2500000n).toString(16).padStart(64, '0')
+      }]
+    })
+  };
+  return { deposit, transaction, info, latestBlock: 120 };
+}
+
+test('round-trips TRON Base58Check addresses and rejects invalid checksums', () => {
+  assert.equal(tronBase58ToHex(tronOwner), tronOwnerHex);
+  assert.equal(tronHexToBase58(tronOwnerHex), tronOwner);
+  assert.equal(tronBase58ToHex(tronOwner.slice(0, -1) + '1'), null);
+});
+
+test('verifies a native TRX transfer with exact recipient, SUN amount and solidified confirmations', () => {
+  const fixture = tronFixture('TRX');
+  const result = verifyTronTransaction(fixture.transaction, fixture.info, fixture.latestBlock, fixture.deposit);
+  assert.equal(result.verified, true, JSON.stringify(result));
+  assert.equal(result.amountAtomic, '1500000');
+});
+
+test('verifies a TRC-20 transfer by contract address, Transfer log, recipient and exact amount', () => {
+  const fixture = tronFixture('USDT');
+  const result = verifyTronTransaction(fixture.transaction, fixture.info, fixture.latestBlock, fixture.deposit);
+  assert.equal(result.verified, true, JSON.stringify(result));
+  assert.equal(result.amountAtomic, '2500000');
+});
+
+test('rejects TRON transfers with an incorrect recipient or insufficient confirmations', () => {
+  const wrongRecipient = tronFixture('TRX');
+  wrongRecipient.transaction.raw_data.contract[0].parameter.value.to_address = tronSenderHex;
+  assert.equal(verifyTronTransaction(wrongRecipient.transaction, wrongRecipient.info, wrongRecipient.latestBlock, wrongRecipient.deposit).verified, false);
+  const shallow = tronFixture('TRX');
+  assert.equal(verifyTronTransaction(shallow.transaction, shallow.info, 110, shallow.deposit).verified, false);
+});
+
 const evmHash = 'ab'.repeat(32);
 const evmOwner = '0x' + '1'.repeat(40);
 const evmToken = '0x' + '2'.repeat(40);
