@@ -7,7 +7,7 @@ const crypto = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
 const { generateRegistrationOptions, verifyRegistrationResponse, generateAuthenticationOptions, verifyAuthenticationResponse } = require('@simplewebauthn/server');
 const nodemailer = require('nodemailer');
-const { verifyNativeGramTrace, verifyJettonNotificationTrace, decodeTonStackAddress, verifySolanaTransaction } = require('./ton-raw-deposit-verifier');
+const { verifyNativeGramTrace, verifyJettonNotificationTrace, decodeTonStackAddress, verifySolanaTransaction, verifyEvmTransaction } = require('./ton-raw-deposit-verifier');
 
 // Tiny .env reader (no extra runtime dependencies required).
 const ENV_PATH = path.join(__dirname, '.env');
@@ -979,6 +979,127 @@ function canonicalTonAddress(value) {
   const workchain = bytes[1] > 127 ? bytes[1] - 256 : bytes[1];
   return workchain + ':' + bytes.subarray(2, 34).toString('hex');
 }
+const EVM_RPC_DEFAULTS = {
+  ETH: 'https://cloudflare-eth.com',
+  BNB: 'https://bsc-dataseed.binance.org',
+  BASE: 'https://mainnet.base.org'
+};
+const EVM_RPC_ENV = { ETH: 'ETH_RPC_URL', BNB: 'BNB_RPC_URL', BASE: 'BASE_RPC_URL' };
+
+async function evmRpcCall(network, method, params) {
+  const endpoint = String(process.env[EVM_RPC_ENV[network]] || EVM_RPC_DEFAULTS[network] || '').trim();
+  if (!/^https:\/\//i.test(endpoint)) throw Object.assign(new Error('Для EVM RPC требуется HTTPS URL'), { status: 503 });
+  const response = await fetch(endpoint, {
+    method: 'POST',
+    headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+    signal: AbortSignal.timeout(12000)
+  });
+  if (!response.ok) throw Object.assign(new Error(`RPC ${network} вернул HTTP ${response.status}`), { status: 502 });
+  const payload = await response.json();
+  if (payload?.error) throw Object.assign(new Error(`RPC ${network}: ` + String(payload.error.message || 'ошибка провайдера')), { status: 502 });
+  return payload?.result ?? null;
+}
+
+async function verifyEvmDeposit(depositId, userId) {
+  const deposit = db.prepare(`SELECT id,user_id,network,asset,wallet_address,amount,payment_amount,memo,status,tx_hash,created_at,token_address,asset_decimals
+    FROM deposit_requests WHERE id=? AND user_id=?`).get(depositId, userId);
+  if (!deposit) throw Object.assign(new Error('Заявка не найдена'), { status: 404 });
+  if (deposit.status === 'verified') return { verified: true, credited: true, status: 'verified' };
+  if (deposit.status !== 'pending_verification' || !deposit.tx_hash) {
+    throw Object.assign(new Error('Заявка ещё не ожидает проверки транзакции'), { status: 409 });
+  }
+  const nativeAsset = (deposit.network === 'ETH' && deposit.asset === 'ETH')
+    || (deposit.network === 'BNB' && deposit.asset === 'BNB')
+    || (deposit.network === 'BASE' && deposit.asset === 'ETH');
+  const tokenAsset = ['USDT','USDC'].includes(deposit.asset);
+  if (!EVM_RPC_DEFAULTS[deposit.network] || (!nativeAsset && !tokenAsset)) {
+    return { verified: false, credited: false, status: 'pending_verification', message: 'Автопроверка этой сети и актива ещё не подключена.' };
+  }
+  if (!validateWallet(deposit.wallet_address, deposit.network)
+      || (tokenAsset && (!validateWallet(deposit.token_address, deposit.network)
+        || !Number.isInteger(Number(deposit.asset_decimals))
+        || Number(deposit.asset_decimals) < 0 || Number(deposit.asset_decimals) > 18))) {
+    return { verified: false, credited: false, status: 'pending_verification', message: 'Для EVM-заявки не настроены корректный адрес получателя, token contract или decimals. Средства не зачислены.' };
+  }
+
+  const rpcHash = '0x' + deposit.tx_hash;
+  const [chainId, transaction, receipt] = await Promise.all([
+    evmRpcCall(deposit.network, 'eth_chainId', []),
+    evmRpcCall(deposit.network, 'eth_getTransactionByHash', [rpcHash]),
+    evmRpcCall(deposit.network, 'eth_getTransactionReceipt', [rpcHash])
+  ]);
+  if (!transaction || !receipt || !receipt.blockNumber) {
+    return { verified: false, credited: false, status: 'pending_verification', message: 'Транзакция EVM ещё не включена в блок. Средства не зачислены.' };
+  }
+  const [latestBlock, block] = await Promise.all([
+    evmRpcCall(deposit.network, 'eth_blockNumber', []),
+    evmRpcCall(deposit.network, 'eth_getBlockByNumber', [receipt.blockNumber, false])
+  ]);
+  if (!latestBlock || !block) {
+    return { verified: false, credited: false, status: 'pending_verification', message: 'Провайдер пока не вернул данные блока. Средства не зачислены.' };
+  }
+  const rawCheck = verifyEvmTransaction({ chainId, transaction, receipt, latestBlock, block }, deposit);
+  if (!rawCheck.verified) {
+    return {
+      verified: false,
+      credited: false,
+      status: 'pending_verification',
+      message: rawCheck.reason === 'not_enough_confirmations'
+        ? 'Платёж найден, ожидается необходимое число подтверждений сети. Средства пока не зачислены.'
+        : 'В блокчейне не подтверждены точная сеть, контракт, адрес получателя и сумма этой заявки. Средства не зачислены.'
+    };
+  }
+
+  const decimals = nativeAsset ? 18 : Number(deposit.asset_decimals);
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    const current = db.prepare(`SELECT status,tx_hash,payment_amount,amount,wallet_address,created_at,token_address,asset_decimals
+      FROM deposit_requests WHERE id=? AND user_id=?`).get(deposit.id, userId);
+    if (!current) throw new Error('Deposit disappeared during verification');
+    if (current.status === 'verified') {
+      db.exec('COMMIT;');
+      return { verified: true, credited: true, status: 'verified' };
+    }
+    if (current.status !== 'pending_verification' || current.tx_hash !== deposit.tx_hash
+        || current.wallet_address !== deposit.wallet_address
+        || Number(current.created_at) !== Number(deposit.created_at)
+        || current.token_address !== deposit.token_address
+        || Number(current.asset_decimals) !== Number(deposit.asset_decimals)
+        || String(current.payment_amount || current.amount) !== String(deposit.payment_amount || deposit.amount)) {
+      db.exec('ROLLBACK;');
+      return { verified: false, credited: false, status: current.status, message: 'Данные заявки изменились во время проверки. Обновите историю.' };
+    }
+    const existingLedger = db.prepare("SELECT id FROM balance_ledger WHERE entry_type='deposit' AND reference_id=?").get(deposit.id);
+    if (existingLedger) throw new Error('Deposit ledger exists before verified status');
+    const amountAtomic = decimalAmountToAtomic(String(current.payment_amount || current.amount), decimals);
+    const balance = db.prepare('SELECT amount_atomic FROM account_balances WHERE user_id=? AND asset=?').get(userId, deposit.asset);
+    const nextBalance = BigInt(balance?.amount_atomic || '0') + amountAtomic;
+    const now = Date.now();
+    db.prepare(`INSERT INTO balance_ledger(user_id,asset,amount_atomic,entry_type,reference_id,created_at)
+      VALUES(?,?,?,?,?,?)`).run(userId, deposit.asset, amountAtomic.toString(), 'deposit', deposit.id, now);
+    db.prepare(`INSERT INTO account_balances(user_id,asset,amount_atomic,updated_at) VALUES(?,?,?,?)
+      ON CONFLICT(user_id,asset) DO UPDATE SET amount_atomic=excluded.amount_atomic,updated_at=excluded.updated_at`)
+      .run(userId, deposit.asset, nextBalance.toString(), now);
+    const changed = db.prepare("UPDATE deposit_requests SET status='verified',verified_at=? WHERE id=? AND user_id=? AND status='pending_verification' AND tx_hash=?")
+      .run(now, deposit.id, userId, deposit.tx_hash);
+    if (Number(changed.changes) !== 1) throw new Error('Deposit status transition conflict');
+    db.exec('COMMIT;');
+    return {
+      verified: true,
+      credited: true,
+      status: 'verified',
+      creditedAmount: atomicToDecimal(amountAtomic, decimals),
+      asset: deposit.asset,
+      transactionHash: deposit.tx_hash,
+      confirmations: rawCheck.confirmations
+    };
+  } catch (error) {
+    try { db.exec('ROLLBACK;'); } catch {}
+    throw error;
+  }
+}
+
 async function solanaRpcCall(method, params) {
   const endpoint = String(process.env.SOLANA_RPC_URL || 'https://api.mainnet-beta.solana.com').trim();
   if (!/^https:\/\//i.test(endpoint)) throw Object.assign(new Error('SOLANA_RPC_URL должен использовать HTTPS'), { status: 503 });
@@ -1600,10 +1721,11 @@ async function routeApi(req, res, url) {
       throw error;
     }
     logSecurityEvent(req, user.id, 'deposit_tx_submitted', { depositId: deposit.id, network: deposit.network });
-    if ((deposit.network === 'TON' && ['TON','USDT','USDC'].includes(deposit.asset)) || (deposit.network === 'SOL' && ['SOL','USDT','USDC'].includes(deposit.asset))) {
+    if ((deposit.network === 'TON' && ['TON','USDT','USDC'].includes(deposit.asset)) || (deposit.network === 'SOL' && ['SOL','USDT','USDC'].includes(deposit.asset)) || (['ETH','BNB','BASE'].includes(deposit.network) && ['ETH','BNB','USDT','USDC'].includes(deposit.asset))) {
       try {
-        const verification = deposit.network === 'SOL' ? await verifySolanaDeposit(deposit.id, user.id)
-          : deposit.asset === 'TON' ? await verifyTonNativeDeposit(deposit.id, user.id) : await verifyTonJettonDeposit(deposit.id, user.id);
+        const verification = ['ETH','BNB','BASE'].includes(deposit.network) ? await verifyEvmDeposit(deposit.id, user.id)
+          : deposit.network === 'SOL' ? await verifySolanaDeposit(deposit.id, user.id)
+            : deposit.asset === 'TON' ? await verifyTonNativeDeposit(deposit.id, user.id) : await verifyTonJettonDeposit(deposit.id, user.id);
         return sendJson(res, verification.verified ? 200 : 202, { ok: true, ...verification });
       } catch (error) {
         return sendJson(res, 202, { ok: true, status: 'pending_verification', credited: false,
@@ -1626,7 +1748,9 @@ async function routeApi(req, res, url) {
           ? await verifyTonJettonDeposit(depositVerifyMatch[1], user.id)
           : depositForVerify.network === 'SOL' && ['SOL','USDT','USDC'].includes(depositForVerify.asset)
             ? await verifySolanaDeposit(depositVerifyMatch[1], user.id)
-            : { verified: false, credited: false, status: 'pending_verification', message: 'Автопроверка этой сети и актива ещё не подключена.' };
+            : ['ETH','BNB','BASE'].includes(depositForVerify.network) && ['ETH','BNB','USDT','USDC'].includes(depositForVerify.asset)
+              ? await verifyEvmDeposit(depositVerifyMatch[1], user.id)
+              : { verified: false, credited: false, status: 'pending_verification', message: 'Автопроверка этой сети и актива ещё не подключена.' };
       return sendJson(res, verification.verified ? 200 : 202, { ok: true, ...verification });
     } catch (error) {
       return sendJson(res, error.status || 502, { error: error.message || 'Не удалось проверить транзакцию' });
