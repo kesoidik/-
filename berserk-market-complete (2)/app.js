@@ -1714,15 +1714,28 @@ function setupAdmin() {
     });
   }
 
+  const officialDepositTokens = {
+    'TON:USDT': ['EQCxE6mUtQJKFnGfaROTKOt1lZbDiiX1kCixRv7Nw2Id_sDs', 6],
+    'SOL:USDT': ['Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB', 6],
+    'SOL:USDC': ['EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', 6],
+    'TRX:USDT': ['TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t', 6],
+    'ETH:USDT': ['0xdac17f958d2ee523a2206206994597c13d831ec7', 6],
+    'ETH:USDC': ['0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48', 6],
+    'BASE:USDC': ['0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913', 6]
+  };
   const syncDepositTokenConfig = () => {
     const network = document.getElementById('depositWalletNetwork')?.value || '';
     const asset = document.getElementById('depositWalletAsset')?.value || '';
     const box = document.getElementById('depositTokenConfig');
-    const needsToken = ['TON','SOL','ETH','BNB','BASE','TRX'].includes(network) && (['USDT','USDC'].includes(asset) || (asset === 'GRAM' && network === 'TON'));
+    const needsToken = !!officialDepositTokens[network + ':' + asset];
     if (box) box.style.display = needsToken ? 'grid' : 'none';
     const label = document.querySelector('label[for="depositWalletTokenAddress"]');
     const input = document.getElementById('depositWalletTokenAddress');
-    if (label) label.textContent = network === 'SOL' ? 'SPL mint (Solana)' : network === 'TON' ? 'Jetton master-контракт (сеть GRAM)' : network === 'TRX' ? 'TRC-20 contract (TRON)' : 'ERC-20 contract (' + (network || 'EVM') + ')';
+    if (label) label.textContent = network === 'SOL' ? 'SPL mint (Solana)' : network === 'TON' ? 'Jetton master-контракт USDT' : network === 'TRX' ? 'TRC-20 contract (TRON)' : 'ERC-20 contract (' + (network || 'EVM') + ')';
+    const official = officialDepositTokens[network + ':' + asset];
+    if (input && official) input.value = official[0];
+    const decimalsField = document.getElementById('depositWalletDecimals');
+    if (decimalsField && official) decimalsField.value = String(official[1]);
     if (input) input.placeholder = network === 'SOL' ? 'Адрес mint Solana' : network === 'TON' ? 'EQ… / UQ… / 0:…' : network === 'TRX' ? 'T…' : '0x…';
   };
   document.getElementById('depositWalletNetwork')?.addEventListener('change', syncDepositTokenConfig);
@@ -1737,9 +1750,10 @@ function setupAdmin() {
     const decimalsInput = String(document.getElementById('depositWalletDecimals')?.value ?? '').trim();
     const decimals = decimalsInput === '' ? NaN : Number(decimalsInput);
     if (!isValidAddressForNetwork(address, network)) { showToast('Адрес не соответствует выбранной сети: ' + networkAddressHint(network), 'error'); return; }
-    if (['TON','SOL','ETH','BNB','BASE','TRX'].includes(network) && (['USDT','USDC'].includes(asset) || (asset === 'GRAM' && network === 'TON'))) {
-      if (!isValidAddressForNetwork(tokenAddress, network)) {
-        showToast(network === 'SOL' ? 'Укажите корректный SPL mint Solana' : network === 'TON' ? 'Укажите корректный Jetton master-контракт GRAM' : network === 'TRX' ? 'Укажите корректный TRC-20 contract TRON' : 'Укажите корректный ERC-20 contract', 'error');
+    const official = officialDepositTokens[network + ':' + asset];
+    if (official) {
+      if (tokenAddress !== official[0] || decimals !== official[1] || !isValidAddressForNetwork(tokenAddress, network)) {
+        showToast('Контракт или decimals не совпадают с официальной конфигурацией этого токена.', 'error');
         return;
       }
       if (!Number.isInteger(decimals) || decimals < 0 || decimals > 18) { showToast('Decimals должны быть целым числом от 0 до 18', 'error'); return; }
@@ -1747,7 +1761,7 @@ function setupAdmin() {
     const wallets = settings.depositWallets || [];
     if (wallets.some(item => item.network === network && item.asset === asset)) { showToast('Для этого актива и сети адрес уже добавлен', 'error'); return; }
     if (wallets.length >= 30) { showToast('Можно добавить не более 30 адресов', 'error'); return; }
-    wallets.push({ network, asset, address, ...(tokenAddress && ['TON','SOL','ETH','BNB','BASE','TRX'].includes(network) && (['USDT','USDC'].includes(asset) || (asset === 'GRAM' && network === 'TON')) ? { tokenAddress, decimals } : {}), enabled: true });
+    wallets.push({ network, asset, address, ...(official ? { tokenAddress, decimals } : {}), enabled: true });
     settings.depositWallets = wallets;
     document.getElementById('depositWalletAddress').value = '';
     if (document.getElementById('depositWalletTokenAddress')) document.getElementById('depositWalletTokenAddress').value = '';
