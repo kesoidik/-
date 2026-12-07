@@ -635,6 +635,7 @@ async function requestAccountPasswordReset() {
 }
 
 function depositNetworkLabel(network) { return network === 'TON' ? 'GRAM' : network; }
+function depositAssetLabel(asset) { return asset === 'TON' ? 'GRAM' : asset; }
 
 function depositStatusLabel(status) {
   return ({ awaiting_payment: 'Ожидает перевода', pending_verification: 'Хэш отправлен — ожидает проверки', credited: 'Зачислено', verified: 'Зачислено', rejected: 'Отклонено', expired: 'Истекла' })[status] || status;
@@ -1651,10 +1652,10 @@ function renderMyOrders() {
   const container = document.getElementById('myOrdersList');
   if (!container) return;
   if (!currentUser) { container.innerHTML = '<p class="empty-state">Оформлять заказы можно без аккаунта. Войдите или зарегистрируйтесь, чтобы привязать гостевые заказы к профилю и видеть историю покупок.</p>'; return; }
-  const statusRu = { new: 'Заявка принята', awaiting_payment: 'Ожидает оплату TON', paid: 'TON получен · ожидает выдачи', usdt_sent: 'Токен отправлен', completed: 'Выполнено', cancelled: 'Отменён' };
+  const statusRu = { new: 'Заявка принята', awaiting_payment: 'Ожидает оплату GRAM', paid: 'GRAM получен · ожидает выдачи', usdt_sent: 'Токен отправлен', completed: 'Выполнено', cancelled: 'Отменён' };
   const ownOrders = currentUser.isAdmin ? orders : orders.filter(order => order.buyerEmail === currentUser.email);
   if (!ownOrders.length) { container.innerHTML = '<p class="empty-state">У вас пока нет заказов.</p>'; return; }
-  container.innerHTML = `<div class="admin-table-wrap glass"><table class="admin-table"><thead><tr><th>Заказ</th><th>Товар</th><th>Сеть</th><th>Сумма TON</th><th>Статус</th><th>История</th></tr></thead><tbody>${ownOrders.map(order => `<tr><td><code>${escapeHtml(order.id)}</code></td><td>${escapeHtml(order.productTitle || (order.type === 'usdt' ? 'USDT' : 'Крипто-заказ'))}${order.details ? `<br><small>${escapeHtml(order.details)}</small>` : ''}</td><td>${escapeHtml(order.network || '—')}</td><td>${order.tonAmount ? `${formatTon(order.tonAmount)} TON` : (order.rubAmount ? `${formatPrice(order.rubAmount)} ₽` : '—')}</td><td>${statusRu[order.status] || escapeHtml(order.status)}</td><td><button class="btn btn-outline" style="padding:4px 8px;font-size:0.8rem;" onclick="showOrderHistory('${order.id}')">Открыть</button></td></tr>`).join('')}</tbody></table></div>`;
+  container.innerHTML = `<div class="admin-table-wrap glass"><table class="admin-table"><thead><tr><th>Заказ</th><th>Товар</th><th>Сеть</th><th>Сумма GRAM</th><th>Статус</th><th>История</th></tr></thead><tbody>${ownOrders.map(order => `<tr><td><code>${escapeHtml(order.id)}</code></td><td>${escapeHtml(order.productTitle || (order.type === 'usdt' ? 'USDT' : 'Крипто-заказ'))}${order.details ? `<br><small>${escapeHtml(order.details)}</small>` : ''}</td><td>${escapeHtml(order.network || '—')}</td><td>${order.tonAmount ? `${formatTon(order.tonAmount)} GRAM` : (order.rubAmount ? `${formatPrice(order.rubAmount)} ₽` : '—')}</td><td>${statusRu[order.status] || escapeHtml(order.status)}</td><td><button class="btn btn-outline" style="padding:4px 8px;font-size:0.8rem;" onclick="showOrderHistory('${order.id}')">Открыть</button></td></tr>`).join('')}</tbody></table></div>`;
 }
 
 // ===================== ADMIN =====================
@@ -1786,7 +1787,7 @@ function renderDepositWallets() {
     container.innerHTML = '<div style="padding:12px;border:1px dashed var(--border);border-radius:8px;color:var(--text-muted);font-size:.86rem;">Адреса ещё не добавлены. Старый TON-адрес продолжает работать для существующих заказов.</div>';
     return;
   }
-  const networkNames = { TON: 'TON', SOL: 'Solana', TRX: 'TRON', ETH: 'Ethereum', BNB: 'BNB Smart Chain', BASE: 'Base' };
+  const networkNames = { TON: 'GRAM', SOL: 'Solana', TRX: 'TRON', ETH: 'Ethereum', BNB: 'BNB Smart Chain', BASE: 'Base' };
   container.innerHTML = wallets.map((wallet, index) => '<div style="display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:10px;align-items:center;padding:10px;border:1px solid var(--border);border-radius:8px;">' +
     '<input type="checkbox" data-wallet-enabled="' + index + '"' + (wallet.enabled !== false ? ' checked' : '') + ' aria-label="Включить адрес">' +
     '<div style="min-width:0;"><strong>' + escapeHtml(wallet.asset) + ' · ' + escapeHtml(networkNames[wallet.network] || wallet.network) + '</strong><div style="font-family:monospace;font-size:.76rem;overflow-wrap:anywhere;color:var(--text-muted);">' + escapeHtml(wallet.address) + '</div>' + (wallet.tokenAddress ? '<div style="font-size:.75rem;color:var(--text-muted);overflow-wrap:anywhere;">Master: ' + escapeHtml(wallet.tokenAddress) + ' · decimals: ' + escapeHtml(wallet.decimals) + '</div>' : (wallet.network === 'TON' && ['USDT','USDC'].includes(wallet.asset) ? '<div style="font-size:.75rem;color:var(--danger);">Не задан Jetton master-контракт</div>' : '')) + '</div>' +
@@ -1876,7 +1877,7 @@ function depositHistoryRange(period) {
   const now = new Date();
   const start = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   if (period === 'today') return { from: start.getTime() };
-  if (period === 'yesterday') return { from: start.getTime() - 86400000, to: start.getTime() };
+  if (period === 'yesterday') { const end = new Date(start); end.setDate(end.getDate() - 1); return { from: end.getTime(), to: start.getTime() }; }
   if (period === 'week') {
     const day = (start.getDay() + 6) % 7;
     start.setDate(start.getDate() - day);
@@ -1989,7 +1990,7 @@ function renderAdminTable() {
       <td>#${p.id}</td>
       <td>${escapeHtml(p.title)}</td>
       <td>${getCategoryName(p.category)}${p.category === 'crypto' && getProductNetworks(p).length ? `<br><small style="color:var(--text-muted);">${getProductNetworks(p).join(', ')}</small>` : ''}</td>
-      <td>${p.special === 'usdt' ? 'от 5 TON' : (p.special === 'premium' ? 'от 1290 ₽' : (p.special === 'stars' ? 'от 75 ₽' : (formatPrice(p.price) + ' ₽' + (p.priceTon ? ' / ' + formatTon(p.priceTon) + ' TON' : ''))))}</td>
+      <td>${p.special === 'usdt' ? 'от 5 GRAM' : (p.special === 'premium' ? 'от 1290 ₽' : (p.special === 'stars' ? 'от 75 ₽' : (formatPrice(p.price) + ' ₽' + (p.priceTon ? ' / ' + formatTon(p.priceTon) + ' GRAM' : ''))))}</td>
       <td>
         <span class="badge ${p.active ? 'badge-active' : 'badge-hidden'}">
           ${p.active ? 'Активен' : 'Скрыт'}
@@ -2515,7 +2516,7 @@ function openFixedCryptoProductModal(product, body) {
     </div>
     <div style="margin:14px 0;padding:12px;border:1px solid var(--border);border-radius:10px;background:rgba(255,255,255,0.04);">
       <div style="color:var(--text-muted);font-size:0.8rem;">К оплате</div>
-      <div style="font-size:1.45rem;font-weight:700;">${formatTon(amountTon)} TON</div>
+      <div style="font-size:1.45rem;font-weight:700;">${formatTon(amountTon)} GRAM</div>
     </div>
     <button class="btn btn-primary" style="width:100%;" id="cryptoProductBuyBtn" disabled>Выберите сеть и укажите адрес</button>
   `;
@@ -2549,7 +2550,7 @@ function openFixedCryptoProductModal(product, body) {
     hintEl.style.color = valid ? '#2ecc71' : '#e63946';
     walletEl.style.borderColor = valid ? 'rgba(46,204,113,0.7)' : 'rgba(230,57,70,0.8)';
     buyBtn.disabled = !valid;
-    buyBtn.textContent = valid ? `Продолжить · ${formatTon(amountTon)} TON` : 'Проверьте адрес';
+    buyBtn.textContent = valid ? `Продолжить · ${formatTon(amountTon)} GRAM` : 'Проверьте адрес';
     return valid;
   };
 
@@ -2592,11 +2593,11 @@ function renderTonOrderPayment(order, orderTitle, receiveDescription) {
     </div>
     <div style="background:rgba(255,255,255,0.04);border:1px solid var(--border);border-radius:14px;padding:14px;margin-bottom:14px;">
       <div style="font-weight:700;margin-bottom:6px;">${escapeHtml(orderTitle)}</div>
-      <div style="font-size:1.4rem;font-weight:700;color:var(--accent);">${formatTon(order.tonAmount)} TON</div>
+      <div style="font-size:1.4rem;font-weight:700;color:var(--accent);">${formatTon(order.tonAmount)} GRAM</div>
       <div style="margin-top:6px;color:var(--text-muted);font-size:0.82rem;word-break:break-word;">${escapeHtml(receiveDescription)}</div>
     </div>
     <div style="margin-bottom:12px;">
-      <div style="font-size:0.8rem;color:var(--text-muted);margin-bottom:6px;">Адрес оплаты (сеть TON)</div>
+      <div style="font-size:0.8rem;color:var(--text-muted);margin-bottom:6px;">Адрес оплаты (сеть GRAM)</div>
       <div style="display:flex;gap:8px;align-items:center;">
         <code id="payTonAddr" style="flex:1;min-width:0;word-break:break-all;font-size:0.8rem;background:rgba(255,255,255,0.06);padding:10px 12px;border-radius:10px;border:1px solid var(--border);">${escapeHtml(getTonAddress())}</code>
         <button type="button" class="btn btn-outline" id="copyTonAddrBtn" style="white-space:nowrap;padding:10px 12px;">Копировать</button>
@@ -2611,7 +2612,7 @@ function renderTonOrderPayment(order, orderTitle, receiveDescription) {
     </div>
     <div id="payStatusBlock" style="text-align:center;padding:18px 12px;margin-bottom:12px;">
       <div class="pay-spinner" id="paySpinner" aria-hidden="true"></div>
-      <div id="payStatus" style="margin-top:12px;color:var(--text-muted);font-size:0.95rem;">Ожидаем поступление TON</div>
+      <div id="payStatus" style="margin-top:12px;color:var(--text-muted);font-size:0.95rem;">Ожидаем поступление GRAM</div>
       <div id="payStatusSub" style="margin-top:4px;font-size:0.8rem;color:var(--text-muted);">Проверяем транзакцию в блокчейне по точной сумме и уникальному MEMO.</div>
     </div>
     <button type="button" class="btn btn-outline" style="width:100%;" id="cancelPayBtn">Отменить заказ</button>
@@ -2648,13 +2649,13 @@ function renderTonOrderPayment(order, orderTitle, receiveDescription) {
       spinnerEl.classList.add('pay-check');
       spinnerEl.textContent = '✓';
     }
-    if (statusEl) statusEl.innerHTML = '<span style="color:#2ecc71;font-weight:600;">Платёж подтверждён в TON</span>';
-    if (statusSub) statusSub.textContent = `Получено ${formatTon(hit.valueTon)} TON. Следующий шаг — отправка токена продавцом вручную.`;
+    if (statusEl) statusEl.innerHTML = '<span style="color:#2ecc71;font-weight:600;">Платёж подтверждён в GRAM</span>';
+    if (statusSub) statusSub.textContent = `Получено ${formatTon(hit.valueTon)} GRAM. Следующий шаг — отправка токена продавцом вручную.`;
     const cancelBtn = document.getElementById('cancelPayBtn');
     if (cancelBtn) {
       cancelBtn.textContent = 'Закрыть';
     }
-    showToast('TON-платёж найден в блокчейне', 'success');
+    showToast('GRAM-платёж найден в блокчейне', 'success');
   }, (tries, error) => {
     if (statusSub) statusSub.textContent = error
       ? `Проверка #${tries}: ${error}`
@@ -2781,14 +2782,14 @@ function openProductModal(id) {
   if (p.special === 'usdt') {
     const enabledNetworks = getProductNetworks(p);
     body.innerHTML = `
-      <h2 style="margin:0 0 4px;font-family:'Orbitron',sans-serif;text-align:center;font-size:1.25rem;">Обмен TON → USDT</h2>
-      <p style="color:var(--text-muted);text-align:center;margin:0 0 14px;font-size:0.9rem;">Оплата только в TON · минимум $${USDT_MIN_USD} USDT · сети: ${enabledNetworks.join(', ')}</p>
+      <h2 style="margin:0 0 4px;font-family:'Orbitron',sans-serif;text-align:center;font-size:1.25rem;">Обмен GRAM → USDT</h2>
+      <p style="color:var(--text-muted);text-align:center;margin:0 0 14px;font-size:0.9rem;">Оплата только в GRAM · минимум $${USDT_MIN_USD} USDT · сети: ${enabledNetworks.join(', ')}</p>
 
       <div class="form-group" style="margin-bottom:12px;">
         <label>Пара (сеть получения USDT)</label>
         <div id="usdtNetworks" style="display:flex;flex-wrap:wrap;gap:8px;margin-top:6px;">
           ${enabledNetworks.map(n => `
-            <button type="button" class="btn btn-outline usdt-net" data-net="${n}" style="padding:8px 12px;min-width:56px;font-size:0.85rem;">TON → ${n}</button>
+            <button type="button" class="btn btn-outline usdt-net" data-net="${n}" style="padding:8px 12px;min-width:56px;font-size:0.85rem;">GRAM → ${n}</button>
           `).join('')}
         </div>
       </div>
@@ -2800,10 +2801,10 @@ function openProductModal(id) {
             <input type="text" inputmode="decimal" id="usdtSendTon" value="5" maxlength="10"
               style="width:100%;background:transparent;border:none;outline:none;color:#fff;font-size:1.35rem;font-weight:700;padding:0;">
             <div style="display:flex;align-items:center;gap:6px;background:rgba(0,136,204,0.2);border:1px solid rgba(0,136,204,0.45);border-radius:20px;padding:4px 10px;font-size:0.85rem;font-weight:600;white-space:nowrap;">
-              ◆ TON
+              ◆ GRAM
             </div>
           </div>
-          <div id="usdtSendHint" style="font-size:0.75rem;color:var(--text-muted);margin-top:6px;">к оплате в сети TON · мин. 5</div>
+          <div id="usdtSendHint" style="font-size:0.75rem;color:var(--text-muted);margin-top:6px;">к оплате в сети GRAM · мин. 5</div>
         </div>
         <div style="background:rgba(255,255,255,0.05);border:1px solid var(--border);border-radius:12px;padding:12px;">
           <div style="font-size:0.75rem;color:var(--text-muted);margin-bottom:6px;">Вы получаете</div>
@@ -2819,7 +2820,7 @@ function openProductModal(id) {
       </div>
 
       <div style="background:rgba(255,255,255,0.04);border-radius:10px;padding:10px 12px;margin-bottom:12px;font-size:0.85rem;color:var(--text-muted);display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-        <span>Курс по объёму: <span id="usdtRateLine">$500 → 5 TON</span></span>
+        <span>Курс по объёму: <span id="usdtRateLine">$500 → 5 GRAM</span></span>
         <span id="usdtPairLine" style="color:var(--accent);font-weight:600;">Пара не выбрана</span>
       </div>
 
@@ -2832,7 +2833,7 @@ function openProductModal(id) {
         <div id="usdtWalletHint" style="margin-top:6px;font-size:0.85rem;color:var(--text-muted);"></div>
       </div>
 
-      ${paymentBoxHtml('К оплате: <strong id="payBoxTonLabel">5 TON</strong>')}
+      ${paymentBoxHtml('К оплате: <strong id="payBoxTonLabel">5 GRAM</strong>')}
       <button class="btn btn-primary" style="width:100%;margin-top:14px;" id="usdtBuyBtn" disabled>Выберите пару</button>
     `;
     document.getElementById('productModal').classList.add('open');
@@ -2853,7 +2854,7 @@ function openProductModal(id) {
       if (!selectedNet) {
         markEl.style.display = 'none';
         hintEl.style.color = 'var(--text-muted)';
-        hintEl.textContent = 'Сначала выберите пару TON → сеть';
+        hintEl.textContent = 'Сначала выберите пару GRAM → сеть';
         walletEl.style.borderColor = '';
         return false;
       }
@@ -2915,7 +2916,7 @@ function openProductModal(id) {
     }
 
     function updatePayAndBtn(usd, ton) {
-      if (rateLine) rateLine.textContent = `$${USDT_MIN_USD} → 5 TON · чем больше — тем выгоднее`;
+      if (rateLine) rateLine.textContent = `$${USDT_MIN_USD} → 5 GRAM · чем больше — тем выгоднее`;
       const payLabel = document.getElementById('payBoxTonLabel');
       const effectiveTon = usd >= USDT_MIN_USD ? usdtToTon(usd) : usdtToTon(USDT_MIN_USD);
       if (payLabel) payLabel.textContent = formatTon(effectiveTon);
@@ -3010,13 +3011,13 @@ function openProductModal(id) {
       }
       let usd = getCurrentUsd();
       let ton = getCurrentTon();
-      // если пользователь ввёл TON — берём USD из формулы, и наоборот
+      // если пользователь ввёл GRAM — берём USD из формулы, и наоборот
       if (ton >= 5 && (usd < USDT_MIN_USD || Math.abs(usdtToTon(usd) - ton) > 0.02)) {
         usd = tonToUsdt(ton);
         amountEl.value = String(usd);
       }
       if (isNaN(usd) || usd < USDT_MIN_USD) {
-        showToast(`Минимум от $${USDT_MIN_USD} (5 TON)`, 'error');
+        showToast(`Минимум от $${USDT_MIN_USD} (5 GRAM)`, 'error');
         return;
       }
       ton = usdtToTon(usd);
@@ -3059,7 +3060,7 @@ function openProductModal(id) {
         </div>
 
         <div style="margin-bottom:12px;">
-          <div style="font-size:0.8rem;color:var(--text-muted);margin-bottom:6px;">Кошелёк для оплаты (сеть TON)</div>
+          <div style="font-size:0.8rem;color:var(--text-muted);margin-bottom:6px;">Кошелёк для оплаты (сеть GRAM)</div>
           <div style="display:flex;gap:8px;align-items:center;">
             <code id="payTonAddr" style="flex:1;min-width:0;word-break:break-all;font-size:0.8rem;background:rgba(255,255,255,0.06);padding:10px 12px;border-radius:10px;border:1px solid var(--border);">${escapeHtml(payAddr)}</code>
             <button type="button" class="btn btn-outline" id="copyTonAddrBtn" style="white-space:nowrap;padding:10px 12px;" title="Копировать">⧉</button>
@@ -3076,13 +3077,13 @@ function openProductModal(id) {
 
         <div style="background:rgba(240,160,32,0.12);border:1px solid rgba(240,160,32,0.35);border-radius:12px;padding:12px 14px;margin-bottom:14px;font-size:0.85rem;line-height:1.45;color:#f5d9a0;">
           <strong style="color:#f0a020;">⚠ Комментарий (MEMO) к переводу обязателен.</strong><br>
-          Отправляйте TON строго с этим комментарием — без него платёж может не зачислиться автоматически.
+          Отправляйте GRAM строго с этим комментарием — без него платёж может не зачислиться автоматически.
         </div>
 
         <div id="payStatusBlock" style="text-align:center;padding:18px 12px;margin-bottom:12px;">
           <div class="pay-spinner" id="paySpinner" aria-hidden="true"></div>
           <div id="payStatus" style="margin-top:12px;color:var(--text-muted);font-size:0.95rem;">
-            Ожидаем поступление TON
+            Ожидаем поступление GRAM
           </div>
           <div id="payStatusSub" style="margin-top:4px;font-size:0.8rem;color:var(--text-muted);opacity:0.85;">
             Как только платёж придёт с этим комментарием, статус обновится
@@ -3138,13 +3139,13 @@ function openProductModal(id) {
           statusEl.innerHTML = `<span style="color:#2ecc71;font-weight:600;">Оплата получена</span>`;
         }
         if (statusSub) {
-          statusSub.textContent = `Получено ${formatTon(hit.valueTon)} TON. Продавцу нужно вручную отправить USDT в сети ${selectedNet} на указанный адрес. Для связи используйте поддержку.`;
+          statusSub.textContent = `Получено ${formatTon(hit.valueTon)} GRAM. Продавцу нужно вручную отправить USDT в сети ${selectedNet} на указанный адрес. Для связи используйте поддержку.`;
         }
         const cancelBtn = document.getElementById('cancelPayBtn');
         if (cancelBtn) {
           cancelBtn.textContent = 'Закрыть';
         }
-        showToast('TON получен. Нужна ручная отправка токена продавцом.', 'success');
+        showToast('GRAM получен. Нужна ручная отправка токена продавцом.', 'success');
       }, (tries, err) => {
         if (!statusSub) return;
         if (err) {
@@ -3159,7 +3160,7 @@ return;
   }
 
   // Default product modal
-  const tonPay = p.priceTon != null && p.priceTon > 0 ? formatTon(p.priceTon) + ' TON' : null;
+  const tonPay = p.priceTon != null && p.priceTon > 0 ? formatTon(p.priceTon) + ' GRAM' : null;
   body.innerHTML = `
     <div style="text-align:center;margin-bottom:20px;font-size:3rem;">
       ${p.image ? `<img src="${escapeHtml(p.image)}" style="max-width:100%;max-height:200px;border-radius:8px;" onerror="this.parentElement.innerHTML='${getCategoryEmoji(p.category)}'">` : getCategoryEmoji(p.category)}
@@ -3171,7 +3172,7 @@ return;
       ${tonPay ? (p.price > 0 ? ' · ' : '') + tonPay : (p.price > 0 ? '' : 'Цена по запросу')}
     </div>
     <p style="color:var(--text-muted);line-height:1.6;margin-bottom:12px;">${escapeHtml(p.description || 'Нет описания')}</p>
-    ${tonPay ? paymentBoxHtml('К оплате: <strong>' + tonPay + '</strong>') : paymentBoxHtml('Оплата в TON (сумма по договорённости)')}
+    ${tonPay ? paymentBoxHtml('К оплате: <strong>' + tonPay + '</strong>') : paymentBoxHtml('Оплата в GRAM (сумма по договорённости)')}
     <button class="btn btn-primary" style="width:100%;margin-top:14px;" id="defaultBuyBtn">Я оплатил / связаться</button>
   `;
   document.getElementById('productModal').classList.add('open');
