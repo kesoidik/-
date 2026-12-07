@@ -12,7 +12,7 @@ data/
 *.log
 
 # Local backups and patch artifacts
-*.bak
+*.bak*
 *.backup
 *.backup2
 *.before-*
