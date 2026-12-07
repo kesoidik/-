@@ -1703,7 +1703,7 @@ function setupAdmin() {
         return;
       }
       settings.tonAddress = addr;
-      settings.depositWallets = (settings.depositWallets || []).map(wallet => wallet.network === 'TON' && wallet.asset === 'TON' ? { ...wallet, address: addr } : wallet);
+      settings.depositWallets = (settings.depositWallets || []).map(wallet => wallet.network === 'TON' && ['GRAM','TON'].includes(wallet.asset) ? { ...wallet, address: addr } : wallet);
       try { await saveSettings(); } catch (error) { showToast(error.message, 'error'); return; }
       const ok = document.getElementById('tonAddressSaved');
       if (ok) {
