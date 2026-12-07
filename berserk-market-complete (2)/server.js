@@ -1054,7 +1054,7 @@ function normalizeDepositTxHash(network, rawValue) {
 }
 function getDepositWallets() {
   const raw = db.prepare('SELECT value FROM settings WHERE key=?').get('depositWallets')?.value;
-  if (!raw) return [{ network: 'TON', asset: 'TON', address: getTonAddress(), enabled: true }];
+  if (!raw) return [{ network: 'TON', asset: 'GRAM', address: getTonAddress(), enabled: true }];
   try {
     const wallets = JSON.parse(raw);
     return Array.isArray(wallets) ? wallets : [];
