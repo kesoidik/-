@@ -664,6 +664,12 @@ async function loadDepositPanel() {
     const historyQuery = new URLSearchParams({ limit: '50' });
     appendDepositFilters(historyQuery, 'userDeposit');
     const [config, data] = await Promise.all([apiRequest('/api/settings'), apiRequest('/api/deposits?' + historyQuery.toString())]);
+    const tonBalance = (data.balances || []).find(balance => balance.asset === 'TON');
+    const tonAtomic = BigInt(tonBalance?.amountAtomic || '0');
+    const tonWhole = tonAtomic / 1000000000n;
+    const tonFraction = (tonAtomic % 1000000000n).toString().padStart(9, '0').replace(/0+$/, '');
+    const balanceNode = document.getElementById('accountDepositBalances');
+    if (balanceNode) balanceNode.textContent = 'Баланс TON: ' + tonWhole.toString() + (tonFraction ? '.' + tonFraction : '') + ' TON';
     const wallets = (Array.isArray(config.depositWallets) ? config.depositWallets : []).filter(w => w.enabled);
     const assetSelect = document.getElementById('depositAssetSelect');
     const networkSelect = document.getElementById('depositNetworkSelect');
