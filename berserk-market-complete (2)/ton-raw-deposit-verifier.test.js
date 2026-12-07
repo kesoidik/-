@@ -288,7 +288,7 @@ test('rejects EVM transactions on the wrong chain, with too few confirmations or
 
 const solanaOwner = 'Vote111111111111111111111111111111111111111';
 const solanaTokenAccount = '11111111111111111111111111111111';
-const solanaUsdcMint = 'EPjFWdd5AufqSSqeM2q1NzybapC8G4wEGGkZwyTDt1v';
+const solanaUsdcMint = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
 const solanaMemoInstruction = {
   program: 'spl-memo',
   programId: 'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr',
