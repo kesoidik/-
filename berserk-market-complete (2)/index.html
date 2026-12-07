@@ -88,14 +88,39 @@
           <button type="button" id="authPasswordResetBtn" class="btn btn-outline" style="width:100%;margin-top:10px;">Забыли пароль?</button>
           <button type="button" id="authModeToggle" class="btn btn-outline" style="width:100%;margin-top:12px;">Нет аккаунта? Зарегистрироваться</button>
         </div>
-        <div id="accountDashboard" class="glass" style="display:none;padding:22px;border-radius:14px;margin-top:5vh;">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+        <div id="accountDashboard" class="glass account-dashboard" style="display:none;">
+          
+          <div class="account-header-row">
             <div><h2 style="margin-bottom:6px;">Мой аккаунт</h2><div id="accountEmail" style="color:var(--text-muted);"></div><div id="accountStableId" style="font-family:monospace;font-size:.82rem;color:var(--text-muted);margin-top:5px;"></div><div id="accountRole" style="color:var(--accent);font-size:.85rem;margin-top:5px;"></div></div>
             <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
               <button id="accountLogoutBtn" class="btn btn-outline">Выйти</button>
             </div>
           </div>
-          <section id="accountDepositsBox" style="margin-top:20px;padding:14px;border:1px solid var(--border);border-radius:10px;background:rgba(255,255,255,.035);">
+          
+          <div class="account-workspace">
+            <nav id="accountSidebar" class="account-sidebar" aria-label="Разделы аккаунта">
+              <div class="account-sidebar-caption">УПРАВЛЕНИЕ</div>
+              <button type="button" class="account-nav-button active" data-account-tab="overview" aria-current="page"><span class="account-nav-icon" aria-hidden="true">⌂</span><span>Обзор</span></button>
+              <button type="button" class="account-nav-button" data-account-tab="deposits" aria-current="false"><span class="account-nav-icon" aria-hidden="true">↗</span><span>Пополнение</span></button>
+              <button type="button" class="account-nav-button" data-account-tab="profile" aria-current="false"><span class="account-nav-icon" aria-hidden="true">◉</span><span>Профиль</span></button>
+              <button type="button" class="account-nav-button" data-account-tab="security" aria-current="false"><span class="account-nav-icon" aria-hidden="true">◇</span><span>Безопасность</span></button>
+              <button type="button" class="account-nav-button" data-account-tab="sessions" aria-current="false"><span class="account-nav-icon" aria-hidden="true">▣</span><span>Сессии</span></button>
+              <button type="button" class="account-nav-button" data-account-tab="activity" aria-current="false"><span class="account-nav-icon" aria-hidden="true">≡</span><span>История безопасности</span></button>
+              <button type="button" class="account-nav-button" data-account-tab="orders" aria-current="false"><span class="account-nav-icon" aria-hidden="true">▤</span><span>Мои заказы</span></button>
+            </nav>
+            <main class="account-main" id="accountMain">
+              <section id="accountOverviewPanel" class="account-tab-panel" data-account-panel="overview">
+                <div class="account-panel-heading"><h3>Обзор аккаунта</h3><p>Все основные действия и настройки собраны по отдельным разделам.</p></div>
+                <div class="account-overview-grid">
+                  <button type="button" class="account-shortcut" data-account-tab="deposits"><span class="account-shortcut-icon">↗</span><strong>Пополнить баланс</strong><span>Создать заявку и посмотреть историю пополнений</span></button>
+                  <button type="button" class="account-shortcut" data-account-tab="profile"><span class="account-shortcut-icon">◉</span><strong>Профиль</strong><span>Изменить имя, описание и скачать данные</span></button>
+                  <button type="button" class="account-shortcut" data-account-tab="security"><span class="account-shortcut-icon">◇</span><strong>Безопасность</strong><span>Пароль, почта, 2FA и ключи доступа</span></button>
+                  <button type="button" class="account-shortcut" data-account-tab="sessions"><span class="account-shortcut-icon">▣</span><strong>Устройства и сессии</strong><span>Проверить активные входы и завершить лишние</span></button>
+                  <button type="button" class="account-shortcut" data-account-tab="activity"><span class="account-shortcut-icon">≡</span><strong>История безопасности</strong><span>Предупреждения и журнал входов</span></button>
+                  <button type="button" class="account-shortcut" data-account-tab="orders"><span class="account-shortcut-icon">▤</span><strong>Мои заказы</strong><span>Статусы, детали и история заказов</span></button>
+                </div>
+              </section>
+              <section id="accountDepositsPanel" class="account-tab-panel" data-account-panel="deposits" hidden><section id="accountDepositsBox" style="margin-top:20px;padding:14px;border:1px solid var(--border);border-radius:10px;background:rgba(255,255,255,.035);">
             <h3 style="margin:0 0 6px;">Пополнение баланса</h3>
             <p style="color:var(--text-muted);font-size:.82rem;margin:0 0 12px;">Выберите актив и сеть, создайте заявку и отправьте средства на указанный адрес. После перевода отправьте хэш транзакции. До независимой проверки сети средства не зачисляются.</p>
             <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;">
@@ -113,8 +138,8 @@
             </div>
             <div id="depositRequestsList" style="display:grid;gap:10px;margin-top:12px;"></div>
             <button type="button" class="btn btn-outline" id="depositHistoryMoreBtn" style="display:none;margin-top:12px;">Загрузить ещё заявки</button>
-          </section>
-          <section id="accountProfileBox" style="margin-top:20px;padding:14px;border:1px solid var(--border);border-radius:10px;background:rgba(255,255,255,.035);">
+          </section></section>
+              <section id="accountProfilePanel" class="account-tab-panel" data-account-panel="profile" hidden><section id="accountProfileBox" style="margin-top:20px;padding:14px;border:1px solid var(--border);border-radius:10px;background:rgba(255,255,255,.035);">
             <strong>Профиль</strong>
             <p style="color:var(--text-muted);font-size:.8rem;margin:5px 0 12px;">Настройте отображаемое имя и короткое описание. Постоянный ID аккаунта и адрес входа не меняются.</p>
             <div style="display:grid;gap:9px;">
@@ -135,8 +160,10 @@
               <button type="button" id="accountDataExportBtn" class="btn btn-outline">Скачать данные аккаунта</button>
               <span id="accountDataExportStatus" role="status" aria-live="polite" style="display:block;color:var(--text-muted);font-size:.76rem;margin-top:6px;"></span>
             </div>
-          </section>
-          <section id="accountEmailSettingsBox" style="margin-top:20px;padding:14px;border:1px solid var(--border);border-radius:10px;background:rgba(255,255,255,.035);">
+          </section></section>
+              <section id="accountSecurityPanel" class="account-tab-panel" data-account-panel="security" hidden>
+                <div class="account-panel-heading"><h3>Безопасность аккаунта</h3><p>Управляйте паролем, адресами почты, двухфакторной защитой и ключами доступа.</p></div>
+                <section id="accountEmailSettingsBox" style="margin-top:20px;padding:14px;border:1px solid var(--border);border-radius:10px;background:rgba(255,255,255,.035);">
             <strong>Электронная почта</strong>
             <p style="color:var(--text-muted);font-size:.8rem;margin:5px 0 12px;">Новый адрес станет активным только после перехода по ссылке из письма. До подтверждения текущий адрес останется основным.</p>
             <div style="display:grid;gap:8px;">
@@ -163,8 +190,7 @@
             </div>
             <p id="accountEmailPending" role="status" aria-live="polite" style="color:var(--text-muted);font-size:.78rem;margin:10px 0;">Нет ожидающих запросов.</p>
             <p id="accountEmailChangeStatus" role="status" aria-live="polite" style="color:var(--text-muted);font-size:.78rem;margin:8px 0;">Для изменения адреса потребуется настроенная почта сайта.</p>
-          </section>
-          <section id="accountPasswordChangeBox" style="margin-top:20px;padding:14px;border:1px solid var(--border);border-radius:10px;background:rgba(255,255,255,.035);">
+          </section><section id="accountPasswordChangeBox" style="margin-top:20px;padding:14px;border:1px solid var(--border);border-radius:10px;background:rgba(255,255,255,.035);">
             <strong>Смена пароля</strong>
             <p style="color:var(--text-muted);font-size:.8rem;margin:5px 0 12px;">Для подтверждения потребуется текущий пароль и, если включена, 2FA. Новый пароль — не менее 12 символов.</p>
             <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:8px;">
@@ -178,20 +204,7 @@
               <span>После смены пароля завершить все остальные активные сессии, сохранив текущую</span>
             </label>
             <button type="button" id="accountPasswordChangeBtn" class="btn btn-outline">Изменить пароль</button>
-          </section>
-          <!-- BERSERK_SECURITY_UI_V1 -->
-          <section id="accountSecurityPanel" style="margin-top:26px;padding-top:22px;border-top:1px solid var(--border, rgba(255,255,255,.12));">
-            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;">
-              <div>
-                <h3 style="margin:0 0 6px;">Безопасность аккаунта</h3>
-                <p style="color:var(--text-muted);font-size:.88rem;margin:0;">Устройства, на которых выполнен вход в ваш Berserk Market.</p>
-              </div>
-              <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                <button type="button" id="securityRefreshBtn" class="btn btn-outline">Обновить</button>
-                <button type="button" id="securityRevokeOthersBtn" class="btn btn-outline">Завершить остальные</button>
-              </div>
-            </div>
-            <div id="accountLoginLockBox" style="display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;margin:16px 0;padding:14px;border:1px solid var(--border);border-radius:10px;background:rgba(255,255,255,.035);">
+          </section><div class="account-security-controls"><div id="accountLoginLockBox" style="display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;margin:16px 0;padding:14px;border:1px solid var(--border);border-radius:10px;background:rgba(255,255,255,.035);">
               <div style="min-width:220px;flex:1;">
                 <strong>Запретить новые входы</strong>
                 <p id="accountLoginLockStatus" style="color:var(--text-muted);font-size:.82rem;margin:5px 0 0;">Загрузка настройки…</p>
@@ -203,7 +216,7 @@
                 <button type="button" id="accountLoginLockBtn" class="btn btn-outline">Загрузка…</button>
               </div>
             </div>
-            <div id="accountTotpBox" style="margin:16px 0;padding:14px;border:1px solid var(--border);border-radius:10px;background:rgba(255,255,255,.035);">
+<div id="accountTotpBox" style="margin:16px 0;padding:14px;border:1px solid var(--border);border-radius:10px;background:rgba(255,255,255,.035);">
               <strong>Двухфакторная аутентификация (2FA)</strong>
               <p id="accountTotpStatus" role="status" aria-live="polite" style="color:var(--text-muted);font-size:.82rem;margin:6px 0 12px;">Загрузка состояния 2FA…</p>
               <div id="accountTotpSetupControls" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
@@ -232,7 +245,27 @@
                 <button type="button" id="accountTotpDisableBtn" class="btn btn-outline">Отключить 2FA</button>
               </div>
             </div>
-            <div id="sessionRenewalBox" style="display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;margin:16px 0;padding:14px;border:1px solid var(--border);border-radius:10px;background:rgba(255,255,255,.035);">
+<div id="passkeySecurityPanel" style="margin-top:18px;padding:14px;border:1px solid var(--border, rgba(255,255,255,.12));border-radius:12px;background:rgba(255,255,255,.025);display:none;">
+              <h3 style="margin:0 0 6px;">Ключ доступа корневой сессии</h3>
+              <p id="passkeySecurityStatus" role="status" aria-live="polite" style="color:var(--text-muted);font-size:.82rem;margin:0 0 10px;">Проверяем ключи доступа…</p>
+              <button type="button" id="passkeyRegisterBtn" class="btn btn-outline">Зарегистрировать Windows Hello / FIDO2</button>
+              <button type="button" id="passkeyRecoverBtn" class="btn btn-outline" style="margin-left:8px;">Восстановить доступ при потере ключа</button>
+              <div id="passkeyList" style="display:grid;gap:8px;margin-top:12px;"></div>
+              <p style="color:var(--text-muted);font-size:.76rem;margin:10px 0 0;">Восстановление требует текущий пароль и код 2FA или резервный код. Оно удалит старые ключи и завершит остальные сессии. Доступно только из исходной корневой сессии.</p>
+              <p style="color:var(--text-muted);font-size:.76rem;margin:10px 0 0;">Для изменения данных и выполнения операций из корневой сессии потребуется подтверждение через зарегистрированный ключ. Поддержка зависит от браузера и устройства.</p>
+            </div></div>
+              </section>
+              <section id="accountSessionsPanel" class="account-tab-panel" data-account-panel="sessions" hidden>
+                <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;">
+              <div>
+                <h3 style="margin:0 0 6px;">Сессии и устройства</h3>
+                <p style="color:var(--text-muted);font-size:.88rem;margin:0;">Управляйте активными входами и завершайте подключения, которые вам не принадлежат.</p>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <button type="button" id="securityRefreshBtn" class="btn btn-outline">Обновить</button>
+                <button type="button" id="securityRevokeOthersBtn" class="btn btn-outline">Завершить остальные</button>
+              </div>
+            </div><div id="sessionRenewalBox" style="display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;margin:16px 0;padding:14px;border:1px solid var(--border);border-radius:10px;background:rgba(255,255,255,.035);">
               <div style="min-width:220px;flex:1;">
                 <strong>Срок действия текущей сессии</strong>
                 <p id="sessionRenewalStatus" role="status" aria-live="polite" style="color:var(--text-muted);font-size:.82rem;margin:5px 0 0;">Загрузка срока действия…</p>
@@ -243,18 +276,13 @@
                 <input id="sessionRenewalTotpCode" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="Код 2FA, если включена" style="max-width:190px;padding:9px 11px;background:rgba(255,255,255,.06);border:1px solid var(--border);border-radius:8px;color:var(--text);">
                 <button type="button" id="sessionRenewalBtn" class="btn btn-outline">Продлить на 30 дней</button>
               </div>
-            </div>            <p id="securitySessionsStatus" role="status" aria-live="polite" style="color:var(--text-muted);font-size:.82rem;margin:12px 0;">Загрузка списка устройств…</p>
-            <div id="securitySessionsList" style="display:grid;gap:10px;"></div>
-            <div id="passkeySecurityPanel" style="margin-top:18px;padding:14px;border:1px solid var(--border, rgba(255,255,255,.12));border-radius:12px;background:rgba(255,255,255,.025);display:none;">
-              <h3 style="margin:0 0 6px;">Ключ доступа корневой сессии</h3>
-              <p id="passkeySecurityStatus" role="status" aria-live="polite" style="color:var(--text-muted);font-size:.82rem;margin:0 0 10px;">Проверяем ключи доступа…</p>
-              <button type="button" id="passkeyRegisterBtn" class="btn btn-outline">Зарегистрировать Windows Hello / FIDO2</button>
-              <button type="button" id="passkeyRecoverBtn" class="btn btn-outline" style="margin-left:8px;">Восстановить доступ при потере ключа</button>
-              <div id="passkeyList" style="display:grid;gap:8px;margin-top:12px;"></div>
-              <p style="color:var(--text-muted);font-size:.76rem;margin:10px 0 0;">Восстановление требует текущий пароль и код 2FA или резервный код. Оно удалит старые ключи и завершит остальные сессии. Доступно только из исходной корневой сессии.</p>
-              <p style="color:var(--text-muted);font-size:.76rem;margin:10px 0 0;">Для изменения данных и выполнения операций из корневой сессии потребуется подтверждение через зарегистрированный ключ. Поддержка зависит от браузера и устройства.</p>
             </div>
-            <div id="securityNotificationsPanel" style="margin-top:18px;padding:14px;border:1px solid rgba(240,160,32,.32);border-radius:12px;background:rgba(240,160,32,.045);">
+<p id="securitySessionsStatus" role="status" aria-live="polite" style="color:var(--text-muted);font-size:.82rem;margin:12px 0;">Загрузка списка устройств…</p>
+<div id="securitySessionsList" style="display:grid;gap:10px;"></div>
+              </section>
+              <section id="accountActivityPanel" class="account-tab-panel" data-account-panel="activity" hidden>
+                <div class="account-panel-heading"><h3>История безопасности</h3><p>Предупреждения о подозрительной активности и последние события аккаунта.</p></div>
+                <div id="securityNotificationsPanel" style="margin-top:18px;padding:14px;border:1px solid rgba(240,160,32,.32);border-radius:12px;background:rgba(240,160,32,.045);">
               <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
                 <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                   <h3 style="margin:0;">Предупреждения безопасности</h3>
@@ -266,7 +294,7 @@
               <div id="securityNotificationsList" style="display:grid;gap:8px;"></div>
               <p style="color:var(--text-muted);font-size:.74rem;margin:9px 0 0;">VPN, мобильная сеть или смена устройства могут вызвать предупреждение. Если вход не ваш — завершите неизвестные сессии и смените пароль.</p>
             </div>
-            <div style="margin-top:22px;padding-top:18px;border-top:1px solid var(--border, rgba(255,255,255,.12));">
+<div style="margin-top:22px;padding-top:18px;border-top:1px solid var(--border, rgba(255,255,255,.12));">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
                 <div>
                   <h3 style="margin:0 0 5px;">История безопасности</h3>
@@ -277,10 +305,12 @@
               <p id="securityEventsStatus" role="status" aria-live="polite" style="color:var(--text-muted);font-size:.82rem;margin:10px 0;">Загрузка событий…</p>
               <div id="securityEventsList" style="display:grid;gap:8px;"></div>
             </div>
-          </section>
-          <h3 style="margin:24px 0 12px;">Мои заказы</h3>
+              </section>
+              <section id="accountOrdersPanel" class="account-tab-panel" data-account-panel="orders" hidden><h3 style="margin:24px 0 12px;">Мои заказы</h3>
           <div id="myOrdersList"><p class="empty-state">Заказов пока нет.</p></div>
-          <p style="color:var(--text-muted);font-size:.8rem;margin-top:14px;">Заказы и профиль хранятся на сервере и не исчезают при закрытии браузера.</p>
+          <p style="color:var(--text-muted);font-size:.8rem;margin-top:14px;">Заказы и профиль хранятся на сервере и не исчезают при закрытии браузера.</p></section>
+            </main>
+          </div>
         </div>
       </div>
     </section>
