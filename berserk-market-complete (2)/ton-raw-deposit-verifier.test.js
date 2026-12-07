@@ -251,6 +251,20 @@ test('verifies a finalized native ETH transfer with exact chain, destination, am
   assert.equal(result.amountAtomic, '1000000000000000000');
 });
 
+test('checks BNB and Base chain IDs and their higher confirmation thresholds', () => {
+  const bnb = evmFixture('BNB');
+  bnb.deposit.network = 'BNB';
+  bnb.data.chainId = '0x38';
+  bnb.data.latestBlock = '0x114';
+  assert.equal(verifyEvmTransaction(bnb.data, bnb.deposit).verified, true);
+
+  const base = evmFixture('ETH');
+  base.deposit.network = 'BASE';
+  base.data.chainId = '0x2105';
+  base.data.latestBlock = '0x13f';
+  assert.equal(verifyEvmTransaction(base.data, base.deposit).verified, true);
+});
+
 test('verifies an ERC-20 transfer by contract, recipient topic and exact raw amount', () => {
   const fixture = evmFixture('USDT');
   const result = verifyEvmTransaction(fixture.data, fixture.deposit);
