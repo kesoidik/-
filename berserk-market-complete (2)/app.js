@@ -2165,7 +2165,7 @@ async function saveProduct(e) {
     return;
   }
   if (category === 'crypto' && !(Number(priceTon) > 0)) {
-    showToast('Для крипто-объявления укажите цену в TON больше нуля', 'error');
+    showToast('Для крипто-объявления укажите цену в GRAM больше нуля', 'error');
     return;
   }
 
@@ -2418,7 +2418,7 @@ function networkAddressHint(network) {
     BASE: '0x… (42 символа, Base)',
     SOL: 'Solana base58, 32–44 символа',
     TRX: 'T… ровно 34 символа (TRON)',
-    TON: 'UQ… / EQ… (TON) или 0:…'
+    TON: 'UQ… / EQ… (GRAM) или 0:…'
   };
   return hints[network] || '';
 }
