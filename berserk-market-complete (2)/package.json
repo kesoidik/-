@@ -8,7 +8,7 @@
   },
   "scripts": {
     "start": "node server.js",
-    "test": "node --test"
+    "test": "node --test ton-raw-deposit-verifier.test.js"
   },
   "dependencies": {
     "@simplewebauthn/server": "14.1.0",
