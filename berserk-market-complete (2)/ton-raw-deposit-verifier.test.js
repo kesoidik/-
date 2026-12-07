@@ -2,8 +2,8 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { beginCell } = require('@ton/core');
-const { verifyNativeGramTrace, decodeTonTextComment, decimalToAtomic } = require('./ton-raw-deposit-verifier');
+const { Address, beginCell } = require('@ton/core');
+const { verifyNativeGramTrace, decodeTonTextComment, decodeJettonTransferNotification, decimalToAtomic } = require('./ton-raw-deposit-verifier');
 
 const senderAddress = '0:' + '1'.repeat(64);
 const recipientAddress = '0:' + '2'.repeat(64);
@@ -70,6 +70,32 @@ function fixture() {
 test('decodes a raw TON text comment from the message BOC', () => {
   assert.equal(decodeTonTextComment({ msg_data: { body } }), memo);
   assert.equal(decodeTonTextComment({ msg_data: { body: 'not-a-boc' } }), null);
+});
+
+test('decodes a raw TEP-74 transfer notification and forwarded memo', () => {
+  const forwardPayload = beginCell().storeUint(0, 32).storeStringTail(memo).endCell();
+  const notification = beginCell()
+    .storeUint(0x7362d09c, 32)
+    .storeUint(17, 64)
+    .storeCoins(2500000n)
+    .storeAddress(Address.parse(senderAddress))
+    .storeBit(1)
+    .storeRef(forwardPayload)
+    .endCell()
+    .toBoc()
+    .toString('base64');
+  const parsed = decodeJettonTransferNotification({ msg_data: { body: notification } });
+  assert.deepEqual(parsed, {
+    queryId: '17',
+    amount: '2500000',
+    sender: senderAddress,
+    memo
+  });
+});
+
+test('rejects a non-notification Jetton body', () => {
+  const body = beginCell().storeUint(0x178d4519, 32).endCell().toBoc().toString('base64');
+  assert.equal(decodeJettonTransferNotification({ msg_data: { body } }), null);
 });
 
 test('converts decimal GRAM amount to exact nanograms', () => {
