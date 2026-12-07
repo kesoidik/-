@@ -76,18 +76,17 @@ function decodeTonStackAddress(record) {
   return null;
 }
 
-function traceHasMessagePath(transactions, fromHash, toHash) {
+function traceHasMessagePath(transactions, fromHash, toHash, canonicalizeAddress) {
   const entries = Object.entries(transactions || {});
   const byIncomingHash = new Map();
+  const byHash = new Map();
   for (const [key, transaction] of entries) {
-    const incomingHash = tonHashToHex(transaction?.in_msg?.hash);
     const transactionHash = tonHashToHex(transaction?.hash || key);
-    if (incomingHash && transactionHash) byIncomingHash.set(incomingHash, transactionHash);
+    if (!transactionHash) continue;
+    byHash.set(transactionHash, transaction);
+    const incomingHash = tonHashToHex(transaction?.in_msg?.hash);
+    if (incomingHash) byIncomingHash.set(incomingHash, transaction);
   }
-  const byHash = new Map(entries.map(([key, transaction]) => [
-    tonHashToHex(transaction?.hash || key),
-    transaction
-  ]));
   const start = tonHashToHex(fromHash);
   const target = tonHashToHex(toHash);
   if (!start || !target) return false;
@@ -98,9 +97,21 @@ function traceHasMessagePath(transactions, fromHash, toHash) {
     const currentHash = queue.shift();
     const transaction = byHash.get(currentHash);
     if (!transaction || !successfulOrdinaryTransaction(transaction)) continue;
+    const currentAddress = canonicalizeAddress(accountAddress(transaction) || '');
+    if (!currentAddress) continue;
     for (const message of Array.isArray(transaction.out_msgs) ? transaction.out_msgs : []) {
-      if (message?.bounced === true) continue;
-      const nextHash = byIncomingHash.get(tonHashToHex(message?.hash));
+      if (message?.bounced === true
+          || canonicalizeAddress(message?.source || '') !== currentAddress) continue;
+      const messageHash = tonHashToHex(message?.hash);
+      const destination = canonicalizeAddress(message?.destination || '');
+      const nextTransaction = byIncomingHash.get(messageHash);
+      if (!messageHash || !destination || !nextTransaction) continue;
+      const nextAddress = canonicalizeAddress(accountAddress(nextTransaction) || '');
+      const incoming = nextTransaction.in_msg;
+      if (destination !== nextAddress
+          || canonicalizeAddress(incoming?.source || '') !== currentAddress
+          || canonicalizeAddress(incoming?.destination || '') !== nextAddress) continue;
+      const nextHash = tonHashToHex(nextTransaction?.hash);
       if (!nextHash || visited.has(nextHash)) continue;
       if (nextHash === target) return true;
       visited.add(nextHash);
@@ -173,7 +184,7 @@ function verifyJettonNotificationTrace(trace, deposit, jettonWalletAddress, cano
         || !canonicalizeAddress(notification.sender)) {
       continue;
     }
-    if (!traceHasMessagePath(transactions, submittedHash, recipientHash)) continue;
+    if (!traceHasMessagePath(transactions, submittedHash, recipientHash, canonicalizeAddress)) continue;
     return {
       verified: true,
       senderTransactionHash: submittedHash,
