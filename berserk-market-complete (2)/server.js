@@ -1572,7 +1572,7 @@ async function verifyTonNativeDeposit(depositId, userId) {
     db.prepare(`INSERT INTO balance_ledger(user_id,asset,amount_atomic,entry_type,reference_id,amount_decimals,created_at)
       VALUES(?,?,?,?,?,?,?)`).run(userId, creditedAsset, amountAtomic.toString(), 'deposit', deposit.id, 9, now);
     db.prepare(`INSERT INTO account_balances(user_id,asset,amount_atomic,updated_at) VALUES(?,?,?,?)
-      ON CONFLICT(user_id,asset) DO UPDATE SET amount_atomic=excluded.amount_atomic,updated_at=excluded.amount_atomic,updated_at=excluded.updated_at`)
+      ON CONFLICT(user_id,asset) DO UPDATE SET amount_atomic=excluded.amount_atomic,updated_at=excluded.updated_at`)
       .run(userId, creditedAsset, nextBalance.toString(), now);
     const changed = db.prepare("UPDATE deposit_requests SET status='verified',verified_at=? WHERE id=? AND user_id=? AND status='pending_verification' AND tx_hash=?")
       .run(now, deposit.id, userId, deposit.tx_hash);
