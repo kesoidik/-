@@ -1751,6 +1751,7 @@ function setupAdmin() {
     const decimals = decimalsInput === '' ? NaN : Number(decimalsInput);
     if (!isValidAddressForNetwork(address, network)) { showToast('Адрес не соответствует выбранной сети: ' + networkAddressHint(network), 'error'); return; }
     const official = officialDepositTokens[network + ':' + asset];
+    if (['USDT','USDC'].includes(asset) && !official) { showToast('Этот токен официально не поддерживается в выбранной сети.', 'error'); return; }
     if (official) {
       if (tokenAddress !== official[0] || decimals !== official[1] || !isValidAddressForNetwork(tokenAddress, network)) {
         showToast('Контракт или decimals не совпадают с официальной конфигурацией этого токена.', 'error');
