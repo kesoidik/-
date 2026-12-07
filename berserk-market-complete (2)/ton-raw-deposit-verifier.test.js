@@ -201,7 +201,7 @@ test('verifies SPL token amount using mint, destination owner and token-balance 
     }
   };
   const result = verifySolanaTransaction(solanaStatus, transaction, deposit);
-  assert.equal(result.verified, true);
+  assert.equal(result.verified, true, JSON.stringify(result));
   assert.equal(result.amountAtomic, '2500000');
 });
 
