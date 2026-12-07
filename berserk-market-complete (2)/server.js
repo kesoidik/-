@@ -151,7 +151,7 @@ db.exec(`
   );
   CREATE INDEX IF NOT EXISTS idx_deposit_requests_user ON deposit_requests(user_id, created_at DESC);
   CREATE UNIQUE INDEX IF NOT EXISTS idx_deposit_tx_unique ON deposit_requests(network, tx_hash) WHERE tx_hash IS NOT NULL;
-  CREATE UNIQUE INDEX IF NOT EXISTS idx_deposit_payment_amount_unique ON deposit_requests(network, asset, wallet_address, payment_amount) WHERE payment_amount IS NOT NULL;
+
   CREATE TABLE IF NOT EXISTS account_balances (
     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     asset TEXT NOT NULL,
@@ -175,12 +175,13 @@ db.exec(`
     BEFORE DELETE ON balance_ledger BEGIN SELECT RAISE(ABORT, 'balance ledger is immutable'); END;
 `);
 
-// BERSERK_DEPOSIT_PAYMENT_AMOUNT_V1: migrate existing requests and reserve exact payment amounts.
+// BERSERK_DEPOSIT_PAYMENT_AMOUNT_V1: add a nullable exact-payment field for existing databases.
 const depositColumnNames = new Set(db.prepare('PRAGMA table_info(deposit_requests)').all().map(column => column.name));
 if (!depositColumnNames.has('payment_amount')) {
   db.exec('ALTER TABLE deposit_requests ADD COLUMN payment_amount TEXT');
 }
-db.prepare("UPDATE deposit_requests SET payment_amount=amount WHERE payment_amount IS NULL").run();
+db.exec("DROP INDEX IF EXISTS idx_deposit_payment_amount_unique");
+db.exec("CREATE UNIQUE INDEX idx_deposit_payment_amount_unique ON deposit_requests(network, asset, wallet_address, payment_amount) WHERE payment_amount IS NOT NULL AND network NOT IN ('TON','SOL')");
 
 // BERSERK_SESSION_MANAGEMENT_V1: extend sessions without deleting existing rows.
 const sessionColumnNames = new Set(db.prepare('PRAGMA table_info(sessions)').all().map(column => column.name));
@@ -913,6 +914,8 @@ function atomicToDecimal(value, decimals) {
 function createUniqueDepositPaymentAmount(network, asset, walletAddress, requestedAmount) {
   const decimals = depositAssetDecimals(network, asset);
   const baseAtomic = decimalAmountToAtomic(requestedAmount, decimals);
+  // TON and Solana use a per-request memo; only networks without memo receive a random amount suffix.
+  if (network === 'TON' || network === 'SOL') return atomicToDecimal(baseAtomic, decimals);
   // Keep the random increment below 0.001 units while using the asset's exact atomic precision.
   const randomUpperExclusive = decimals <= 6 ? 1000 : decimals <= 9 ? 1_000_000 : 1_000_000_000_000_000;
   for (let attempt = 0; attempt < 64; attempt++) {
@@ -1193,7 +1196,7 @@ async function routeApi(req, res, url) {
   if (pathname === '/api/deposits' && method === 'GET') {
     requireAuth(user);
     checkRateLimit(req, 'deposits-list', 30, 60_000);
-    const rows = db.prepare(`SELECT id,network,asset,wallet_address AS address,amount,payment_amount AS paymentAmount,memo,status,tx_hash AS txHash,created_at AS createdAt,submitted_at AS submittedAt
+    const rows = db.prepare(`SELECT id,network,asset,wallet_address AS address,amount,COALESCE(payment_amount,amount) AS paymentAmount,memo,status,tx_hash AS txHash,created_at AS createdAt,submitted_at AS submittedAt
       FROM deposit_requests WHERE user_id=? ORDER BY created_at DESC LIMIT 50`).all(user.id);
     const balances = db.prepare('SELECT asset,amount_atomic AS amountAtomic,updated_at AS updatedAt FROM account_balances WHERE user_id=? ORDER BY asset').all(user.id);
     return sendJson(res, 200, { deposits: rows, balances });
