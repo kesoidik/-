@@ -1382,6 +1382,19 @@ async function verifyTonNativeDeposit(depositId, userId) {
     throw error;
   }
 }
+function isValidDepositWalletConfig(network, asset, wallet) {
+  const nativeAsset = { TON: 'TON', SOL: 'SOL', ETH: 'ETH', BNB: 'BNB', BASE: 'ETH', TRX: 'TRX' }[network];
+  if (['USDT','USDC'].includes(asset)) {
+    const tokenAddressValid = network === 'TON'
+      ? !!canonicalTonAddress(wallet?.tokenAddress || '')
+      : validateWallet(wallet?.tokenAddress || '', network);
+    const decimals = wallet?.decimals;
+    return tokenAddressValid && decimals !== undefined && decimals !== null && decimals !== ''
+      && Number.isInteger(Number(decimals)) && Number(decimals) >= 0 && Number(decimals) <= 18;
+  }
+  return nativeAsset === asset;
+}
+
 function cleanDepositWallets(raw) {
   if (!Array.isArray(raw) || raw.length > 30) throw Object.assign(new Error('Добавьте не более 30 адресов'), { status: 400 });
   const seen = new Set();
@@ -1394,17 +1407,11 @@ function cleanDepositWallets(raw) {
     if (!DEPOSIT_NETWORKS.includes(network)) throw Object.assign(new Error('Неизвестная сеть в адресе №' + (index + 1)), { status: 400 });
     if (!DEPOSIT_ASSETS.includes(asset)) throw Object.assign(new Error('Неизвестный актив в адресе №' + (index + 1)), { status: 400 });
     if (!validateWallet(address, network)) throw Object.assign(new Error('Некорректный адрес ' + network + ' в записи №' + (index + 1)), { status: 400 });
-    if (network === 'TON' && ['USDT','USDC'].includes(asset)) {
-      if (!canonicalTonAddress(tokenAddress)) throw Object.assign(new Error('Для GRAM Jetton укажите корректный адрес master-контракта в записи №' + (index + 1)), { status: 400 });
-      if (!Number.isInteger(assetDecimals) || assetDecimals < 0 || assetDecimals > 18) throw Object.assign(new Error('Укажите точную decimals токена (0–18) в записи №' + (index + 1)), { status: 400 });
+    if (['USDT','USDC'].includes(asset) && !isValidDepositWalletConfig(network, asset, { tokenAddress, decimals: assetDecimals })) {
+      throw Object.assign(new Error('Для ' + network + ' укажите корректный token contract / mint и точную decimals (0–18) в записи №' + (index + 1)), { status: 400 });
     }
-    if (network === 'SOL' && ['USDT','USDC'].includes(asset)) {
-      if (!validateWallet(tokenAddress, 'SOL')) throw Object.assign(new Error('Для Solana SPL укажите корректный адрес mint в записи №' + (index + 1)), { status: 400 });
-      if (!Number.isInteger(assetDecimals) || assetDecimals < 0 || assetDecimals > 18) throw Object.assign(new Error('Укажите точную decimals токена (0–18) в записи №' + (index + 1)), { status: 400 });
-    }
-    if (['ETH','BNB','BASE'].includes(network) && ['USDT','USDC'].includes(asset)) {
-      if (!validateWallet(tokenAddress, network)) throw Object.assign(new Error('Для EVM-токена укажите корректный ERC-20 contract в записи №' + (index + 1)), { status: 400 });
-      if (!Number.isInteger(assetDecimals) || assetDecimals < 0 || assetDecimals > 18) throw Object.assign(new Error('Укажите точную decimals токена (0–18) в записи №' + (index + 1)), { status: 400 });
+    if (!['USDT','USDC'].includes(asset) && !isValidDepositWalletConfig(network, asset, { tokenAddress, decimals: assetDecimals })) {
+      throw Object.assign(new Error('Актив ' + asset + ' не поддерживается в сети ' + network), { status: 400 });
     }
     const key = network + ':' + asset;
     if (seen.has(key)) throw Object.assign(new Error('Адрес для ' + asset + ' в сети ' + network + ' уже добавлен'), { status: 400 });
