@@ -1,0 +1,127 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { beginCell } = require('@ton/core');
+const { verifyNativeGramTrace, decodeTonTextComment, decimalToAtomic } = require('./ton-raw-deposit-verifier');
+
+const senderAddress = '0:' + '1'.repeat(64);
+const recipientAddress = '0:' + '2'.repeat(64);
+const senderHash = '11'.repeat(32);
+const recipientHash = '22'.repeat(32);
+const messageHash = '33'.repeat(32);
+const senderHashBase64 = Buffer.from(senderHash, 'hex').toString('base64');
+const recipientHashBase64 = Buffer.from(recipientHash, 'hex').toString('base64');
+const messageHashBase64 = Buffer.from(messageHash, 'hex').toString('base64');
+const memo = 'BM-TEST-9F21';
+const body = beginCell().storeUint(0, 32).storeStringTail(memo).endCell().toBoc().toString('base64');
+const canonicalizeAddress = value => value || null;
+
+function successfulTransaction(hash, account, utime, extra = {}) {
+  return {
+    hash: Buffer.from(hash, 'hex').toString('base64'),
+    account,
+    utime,
+    description: {
+      aborted: false,
+      compute_ph: { skipped: false, success: true },
+      action: { success: true }
+    },
+    ...extra
+  };
+}
+
+function fixture() {
+  const outbound = {
+    hash: messageHashBase64,
+    source: senderAddress,
+    destination: recipientAddress,
+    value: '1250000000',
+    bounced: false,
+    msg_type: 'int_msg',
+    msg_data: { body }
+  };
+  const sender = successfulTransaction(senderHash, senderAddress, 1700000001, { out_msgs: [outbound] });
+  const recipient = successfulTransaction(recipientHash, recipientAddress, 1700000002, {
+    in_msg: { ...outbound }
+  });
+  return {
+    trace: {
+      trace_state: 'complete',
+      is_incomplete: false,
+      emulated: false,
+      trace_info: { pending_messages: 0 },
+      transactions: {
+        [senderHashBase64]: sender,
+        [recipientHashBase64]: recipient
+      }
+    },
+    deposit: {
+      tx_hash: senderHash,
+      wallet_address: recipientAddress,
+      payment_amount: '1.25',
+      amount: '1.25',
+      memo,
+      created_at: 1700000000000
+    }
+  };
+}
+
+test('decodes a raw TON text comment from the message BOC', () => {
+  assert.equal(decodeTonTextComment({ msg_data: { body } }), memo);
+  assert.equal(decodeTonTextComment({ msg_data: { body: 'not-a-boc' } }), null);
+});
+
+test('converts decimal GRAM amount to exact nanograms', () => {
+  assert.equal(decimalToAtomic('1.25').toString(), '1250000000');
+  assert.equal(decimalToAtomic('0.000000001').toString(), '1');
+  assert.throws(() => decimalToAtomic('1.0000000001'));
+});
+
+test('accepts only a finalized raw transfer with exact recipient, amount, memo and successful recipient transaction', () => {
+  const { trace, deposit } = fixture();
+  const result = verifyNativeGramTrace(trace, deposit, canonicalizeAddress);
+  assert.equal(result.verified, true);
+  assert.equal(result.senderTransactionHash, senderHash);
+  assert.equal(result.recipientTransactionHash, recipientHash);
+});
+
+test('rejects a wrong recipient', () => {
+  const { trace, deposit } = fixture();
+  trace.transactions[senderHashBase64].out_msgs[0].destination = senderAddress;
+  assert.equal(verifyNativeGramTrace(trace, deposit, canonicalizeAddress).verified, false);
+});
+
+test('rejects a wrong amount', () => {
+  const { trace, deposit } = fixture();
+  trace.transactions[senderHashBase64].out_msgs[0].value = '1250000001';
+  assert.equal(verifyNativeGramTrace(trace, deposit, canonicalizeAddress).verified, false);
+});
+
+test('rejects a wrong memo', () => {
+  const { trace, deposit } = fixture();
+  trace.transactions[senderHashBase64].out_msgs[0].msg_data.body =
+    beginCell().storeUint(0, 32).storeStringTail('OTHER-MEMO').endCell().toBoc().toString('base64');
+  assert.equal(verifyNativeGramTrace(trace, deposit, canonicalizeAddress).verified, false);
+});
+
+test('rejects bounced or unsuccessful recipient execution', () => {
+  const { trace, deposit } = fixture();
+  trace.transactions[recipientHashBase64].description.aborted = true;
+  assert.equal(verifyNativeGramTrace(trace, deposit, canonicalizeAddress).verified, false);
+});
+
+test('rejects incomplete or emulated traces', () => {
+  const { trace, deposit } = fixture();
+  trace.trace_state = 'pending';
+  assert.equal(verifyNativeGramTrace(trace, deposit, canonicalizeAddress).verified, false);
+  trace.trace_state = 'complete';
+  trace.emulated = true;
+  assert.equal(verifyNativeGramTrace(trace, deposit, canonicalizeAddress).verified, false);
+});
+
+test('rejects a submitted hash that is not a transaction in this trace', () => {
+  const { trace, deposit } = fixture();
+  deposit.tx_hash = '44'.repeat(32);
+  assert.equal(verifyNativeGramTrace(trace, deposit, canonicalizeAddress).verified, false);
+});
