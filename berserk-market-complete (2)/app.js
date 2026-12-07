@@ -1245,9 +1245,16 @@ async function loadTotpStatus() {
       : '2FA выключена. Владелец должен включить её из этой действующей сессии; после включения новые входы потребуют код.';
     if (setup) setup.style.display = accountTotpEnabled ? 'none' : 'flex';
     if (disable) disable.style.display = accountTotpEnabled ? 'flex' : 'none';
+    renderOptionalTotpInputs(accountTotpEnabled);
   } catch (error) {
+    renderOptionalTotpInputs(true);
     if (status) status.textContent = 'Не удалось загрузить состояние 2FA: ' + error.message;
   }
+}
+function renderOptionalTotpInputs(enabled) {
+  document.querySelectorAll('[data-totp-optional]').forEach(field => {
+    field.hidden = !enabled;
+  });
 }
 async function startTotpSetup() {
   const passwordInput = document.getElementById('accountTotpPassword');
@@ -1404,6 +1411,7 @@ async function loadPasskeyStatus() {
   const panel = document.getElementById('passkeySecurityPanel');
   const status = document.getElementById('passkeySecurityStatus');
   const button = document.getElementById('passkeyRegisterBtn');
+  const recoverButton = document.getElementById('passkeyRecoverBtn');
   const list = document.getElementById('passkeyList');
   if (!panel || !currentUser) return;
   panel.style.display = currentUser.isRootSession ? 'block' : 'none';
@@ -1411,6 +1419,7 @@ async function loadPasskeyStatus() {
   try {
     const data = await apiRequest('/api/auth/passkeys/status');
     const passkeys = Array.isArray(data.passkeys) ? data.passkeys : [];
+    if (recoverButton) recoverButton.style.display = Number(data.count || 0) > 0 ? '' : 'none';
     if (status) status.textContent = data.count
       ? 'Зарегистрировано ключей доступа: ' + data.count + '. Для каждого изменяющего действия требуется подтверждение.'
       : 'Windows Hello / FIDO2 не включён. Изменения и пополнения доступны без этого подтверждения.';
@@ -1496,12 +1505,18 @@ async function recoverAccountPasskeys() {
   const status = document.getElementById('passkeySecurityStatus');
   const password = window.prompt('Для восстановления введите текущий пароль аккаунта:');
   if (password === null || !password) return;
-  const totpCode = window.prompt('Введите действующий код 2FA или один резервный код. Код будет использован однократно:');
-  if (totpCode === null || !totpCode) return;
-  const confirmed = window.confirm('ВНИМАНИЕ: все зарегистрированные ключи доступа будут удалены, а все остальные сессии завершены. Текущий браузер останется корневым. Продолжить?');
-  if (!confirmed) return;
   if (button) button.disabled = true;
   try {
+    const currentStatus = await apiRequest('/api/auth/passkeys/status');
+    if (!Number(currentStatus.count || 0)) throw new Error('В аккаунте нет зарегистрированных ключей доступа для восстановления.');
+    let totpCode = '';
+    if (currentStatus.totpEnabled) {
+      const enteredCode = window.prompt('Введите действующий код 2FA или один резервный код. Код будет использован однократно:');
+      if (enteredCode === null || !enteredCode.trim()) return;
+      totpCode = enteredCode.trim();
+    }
+    const confirmed = window.confirm('ВНИМАНИЕ: все зарегистрированные ключи доступа будут удалены, а все остальные сессии завершены. Текущий браузер останется корневым. Продолжить?');
+    if (!confirmed) return;
     const result = await apiRequest('/api/auth/passkeys/recover', {
       method: 'POST',
       body: JSON.stringify({ password, totpCode })
