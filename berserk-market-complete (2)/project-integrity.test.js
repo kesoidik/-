@@ -136,3 +136,33 @@ test('2FA input fields and passkey recovery stay optional when 2FA is disabled',
   assert.ok(server.includes('if (Number(account.totp_enabled) === 1 && !consumeTotpOrRecoveryCode'), 'passkey recovery verifies a code only when 2FA is enabled');
   assert.ok(!server.includes('Для безопасного восстановления сначала должна быть включена двухфакторная аутентификация'));
 });
+
+
+test('HTML escaping safely converts numeric and nullable values', () => {
+  const app = read('app.js');
+  const start = app.indexOf('function escapeHtml(str) {');
+  const end = app.indexOf('\n}', start) + 2;
+  assert.ok(start >= 0 && end > start, 'escapeHtml helper must exist');
+  const escapeHtml = new vm.Script('(' + app.slice(start, end) + ')').runInNewContext();
+  assert.equal(escapeHtml(9), '9');
+  assert.equal(escapeHtml(null), '');
+  assert.equal(escapeHtml(undefined), '');
+  assert.equal(escapeHtml('<GRAM & TON>'), '&lt;GRAM &amp; TON&gt;');
+});
+
+test('updates preserve the existing SQLite database and owner identity', () => {
+  const server = read('server.js');
+  const gitignore = read('.gitignore');
+  assert.ok(server.includes("const DATA_DIR = path.join(ROOT, 'data');"));
+  assert.ok(server.includes("new DatabaseSync(path.join(DATA_DIR, 'berserk-market.sqlite'))"));
+  assert.match(gitignore, /^\\.env$/m);
+  assert.match(gitignore, /^data\\/$/m);
+  const start = server.indexOf('function bootstrapOwnerAccount() {');
+  const end = server.indexOf('\\nbootstrapOwnerAccount();', start);
+  assert.ok(start >= 0 && end > start, 'owner bootstrap must remain explicit and stable');
+  const bootstrap = server.slice(start, end);
+  assert.ok(bootstrap.includes("SELECT value FROM settings WHERE key=?"), 'owner ID must come from persisted settings');
+  assert.ok(bootstrap.includes("run('ownerUserId', String(OWNER_USER_ID))"), 'owner ID must remain persisted');
+  assert.ok(!/DELETE\\s+FROM\\s+users/i.test(bootstrap), 'updates must not delete user accounts');
+  assert.ok(!/UPDATE\\s+users\\s+SET\\s+password_hash/i.test(bootstrap), 'updates must not overwrite an existing owner password');
+});
