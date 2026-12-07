@@ -105,6 +105,11 @@
             </div>
             <button type="button" id="depositCreateBtn" class="btn btn-primary" style="margin-top:10px;">Создать заявку на пополнение</button>
             <p id="depositPanelStatus" role="status" aria-live="polite" style="color:var(--text-muted);font-size:.8rem;margin:9px 0;">Загрузка способов пополнения…</p>
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:8px;margin-top:12px;">
+              <div><label for="userDepositPeriod">Период</label><select id="userDepositPeriod" style="width:100%;padding:8px;background:rgba(255,255,255,.06);color:var(--text);border:1px solid var(--border);border-radius:8px;"><option value="all">За всё время</option><option value="today">Сегодня</option><option value="yesterday">Вчера</option><option value="week">На этой неделе</option><option value="month">За месяц</option></select></div>
+              <div><label for="userDepositState">Статус (можно несколько)</label><select id="userDepositState" multiple size="2" style="width:100%;padding:8px;background:rgba(255,255,255,.06);color:var(--text);border:1px solid var(--border);border-radius:8px;"><option value="successful">Успешные</option><option value="processing">В обработке</option><option value="rejected">Отклонённые</option></select></div>
+              <div><label for="userDepositNetwork">Сеть (можно несколько)</label><select id="userDepositNetwork" multiple size="3" style="width:100%;padding:8px;background:rgba(255,255,255,.06);color:var(--text);border:1px solid var(--border);border-radius:8px;"><option value="TON">TON</option><option value="SOL">Solana</option><option value="TRX">TRON</option><option value="ETH">Ethereum</option><option value="BNB">BNB Smart Chain</option><option value="BASE">Base</option></select></div>
+            </div>
             <div id="depositRequestsList" style="display:grid;gap:10px;margin-top:12px;"></div>
             <button type="button" class="btn btn-outline" id="depositHistoryMoreBtn" style="display:none;margin-top:12px;">Загрузить ещё заявки</button>
           </section>
@@ -352,6 +357,11 @@
               <div><h3 style="margin:0 0 6px;">История пополнений</h3>
                 <p style="color:var(--text-muted);font-size:.88rem;margin:0;">Все заявки пользователей: ID аккаунта, актив, сеть, сумма и статус.</p></div>
               <button type="button" class="btn btn-outline" id="refreshAdminDepositsBtn">Обновить историю</button>
+            </div>
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:8px;margin-top:12px;">
+              <div><label for="adminDepositPeriod">Период</label><select id="adminDepositPeriod" style="width:100%;padding:8px;background:rgba(255,255,255,.06);color:var(--text);border:1px solid var(--border);border-radius:8px;"><option value="all">За всё время</option><option value="today">Сегодня</option><option value="yesterday">Вчера</option><option value="week">На этой неделе</option><option value="month">За месяц</option></select></div>
+              <div><label for="adminDepositState">Статус (можно несколько)</label><select id="adminDepositState" multiple size="2" style="width:100%;padding:8px;background:rgba(255,255,255,.06);color:var(--text);border:1px solid var(--border);border-radius:8px;"><option value="successful">Успешные</option><option value="processing">В обработке</option><option value="rejected">Отклонённые</option></select></div>
+              <div><label for="adminDepositNetwork">Сеть (можно несколько)</label><select id="adminDepositNetwork" multiple size="3" style="width:100%;padding:8px;background:rgba(255,255,255,.06);color:var(--text);border:1px solid var(--border);border-radius:8px;"><option value="TON">TON</option><option value="SOL">Solana</option><option value="TRX">TRON</option><option value="ETH">Ethereum</option><option value="BNB">BNB Smart Chain</option><option value="BASE">Base</option></select></div>
             </div>
             <div id="adminDepositsStatus" role="status" style="margin-top:12px;color:var(--text-muted);font-size:.9rem;">История ещё не загружена.</div>
             <div class="admin-table-wrap" style="margin-top:12px;">
