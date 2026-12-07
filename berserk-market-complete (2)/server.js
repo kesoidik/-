@@ -1489,17 +1489,21 @@ async function verifyTonNativeDeposit(depositId, userId) {
 }
 function isValidDepositWalletConfig(network, asset, wallet) {
   const nativeAsset = { TON: 'TON', SOL: 'SOL', ETH: 'ETH', BNB: 'BNB', BASE: 'ETH', TRX: 'TRX' }[network];
+  const recipientValid = network === 'TON'
+    ? !!canonicalTonAddress(wallet?.address || '')
+    : network === 'TRX' ? !!tronBase58ToHex(wallet?.address || '')
+      : validateWallet(wallet?.address || '', network);
+  if (!recipientValid) return false;
   if (['USDT','USDC'].includes(asset)) {
     const tokenAddressValid = network === 'TON'
       ? !!canonicalTonAddress(wallet?.tokenAddress || '')
       : network === 'TRX' ? !!tronBase58ToHex(wallet?.tokenAddress || '')
         : validateWallet(wallet?.tokenAddress || '', network);
-    if (network === 'TRX' && !tronBase58ToHex(wallet?.address || '')) return false;
     const decimals = wallet?.decimals;
     return tokenAddressValid && decimals !== undefined && decimals !== null && decimals !== ''
       && Number.isInteger(Number(decimals)) && Number(decimals) >= 0 && Number(decimals) <= 18;
   }
-  return nativeAsset === asset && (network !== 'TRX' || !!tronBase58ToHex(wallet?.address || ''));
+  return nativeAsset === asset;
 }
 
 function cleanDepositWallets(raw) {
