@@ -42,7 +42,7 @@ const DEFAULT_PRODUCTS = [
   { id: 4, title: 'Valorant VP 5350', price: 3200, category: 'other', description: 'Пополнение Valorant Points на аккаунт. Безопасно, через официальный магазин.', image: '', active: true },
   { id: 5, title: 'Telegram Stars', price: 1.5, category: 'telegram', description: 'Подарочные Telegram Stars. Укажите количество и username получателя.', image: '', active: true, special: 'stars' },
   { id: 6, title: 'Telegram Premium', price: 1290, category: 'telegram', description: 'Подписка Telegram Premium. Выберите срок: 3, 6, 12 или 24 месяца.', image: '', active: true, special: 'premium' },
-  { id: 7, title: 'USDT', price: 0, priceTon: 5, category: 'crypto', description: 'Покупка USDT от $500. Чем больше сумма — тем выгоднее курс в TON.', image: '', active: true, networks: [...NETWORKS], special: 'usdt' }
+  { id: 7, title: 'USDT', price: 0, priceTon: 5, category: 'crypto', description: 'Покупка USDT от $500. Чем больше сумма — тем выгоднее курс в GRAM.', image: '', active: true, networks: [...NETWORKS], special: 'usdt' }
 ];
 
 const db = new DatabaseSync(path.join(DATA_DIR, 'berserk-market.sqlite'));
@@ -869,7 +869,7 @@ function cleanProduct(raw, id) {
   const networks = [...new Set((Array.isArray(raw.networks) ? raw.networks : []).filter(n => NETWORKS.includes(n)))];
   const priceTon = raw.priceTon == null || raw.priceTon === '' ? null : Number(raw.priceTon);
   if (category === 'crypto' && networks.length === 0 && raw.special !== 'usdt') throw Object.assign(new Error('Для крипто-объявления выберите сеть'), { status: 400 });
-  if (category === 'crypto' && raw.special !== 'usdt' && !(priceTon > 0)) throw Object.assign(new Error('Укажите цену в TON больше нуля'), { status: 400 });
+  if (category === 'crypto' && raw.special !== 'usdt' && !(priceTon > 0)) throw Object.assign(new Error('Укажите цену в GRAM больше нуля'), { status: 400 });
   const image = typeof raw.image === 'string' ? raw.image.slice(0, 2_500_000) : '';
   return { ...raw, id, title, price, priceTon, category, networks: category === 'crypto' ? networks : [], active: raw.active !== false, description: String(raw.description || '').slice(0, 4000), image };
 }
@@ -2661,7 +2661,7 @@ async function routeApi(req, res, url) {
       const product = getProduct(Number(body.productId));
       if (!product || !product.active || product.category !== 'crypto' || product.special === 'usdt') return sendJson(res, 404, { error: 'Крипто-объявление не найдено' });
       if (!Array.isArray(product.networks) || !product.networks.includes(network)) return sendJson(res, 400, { error: 'Эта сеть не разрешена для объявления' });
-      if (!(Number(product.priceTon) > 0)) return sendJson(res, 400, { error: 'Для объявления не задана цена в TON' });
+      if (!(Number(product.priceTon) > 0)) return sendJson(res, 400, { error: 'Для объявления не задана цена в GRAM' });
       tonAmount = Number(product.priceTon);
       extra = { productId: product.id, productTitle: product.title };
     } else if (type === 'service') {
