@@ -397,7 +397,7 @@ function escapeHtml(str) {
 
 function requestBuyerContact() {
   const previous = localStorage.getItem('bm_buyer_contact') || '';
-  const value = window.prompt('Оставьте контакт для связи по заказу (Telegram @username, email или телефон):', previous);
+  const value = window.prompt('Контакт для связи (Telegram, email или телефон):', previous);
   if (value === null) return '';
   const contact = value.trim().slice(0, 120);
   if (contact.length < 3) { showToast('Укажите корректный контакт для связи', 'error'); return ''; }
@@ -550,7 +550,7 @@ window.verifyOrderTon = async function(id) {
     if (index >= 0) orders[index] = updated;
     renderOrdersTable();
     renderMyOrders();
-    if (updated.status === 'paid' || updated.status === 'usdt_sent') showToast('GRAM-платёж подтверждён сервером по блокчейну', 'success');
+    if (updated.status === 'paid' || updated.status === 'usdt_sent') showToast('Оплата GRAM подтверждена в сети.', 'success');
     else showToast('Транзакция с точной суммой и MEMO пока не найдена', 'error');
   } catch (error) {
     showToast('Ошибка проверки GRAM: ' + (error.message || 'неизвестная ошибка'), 'error');
@@ -995,7 +995,7 @@ async function exportAccountData() {
     link.click();
     link.remove();
     URL.revokeObjectURL(objectUrl);
-    if (status) status.textContent = 'Экспорт подготовлен. Храните файл в безопасном месте: он содержит персональные данные и историю заказов.';
+    if (status) status.textContent = 'Экспорт готов. Храните файл в безопасном месте: в нём есть личные данные и история заказов.';
     showToast('Данные аккаунта подготовлены к скачиванию.', 'success');
   } catch (error) {
     if (status) status.textContent = error.message || 'Не удалось подготовить экспорт.';
@@ -1654,7 +1654,7 @@ window.showOrderHistory = async function(id) {
 function renderMyOrders() {
   const container = document.getElementById('myOrdersList');
   if (!container) return;
-  if (!currentUser) { container.innerHTML = '<p class="empty-state">Оформлять заказы можно без аккаунта. Войдите или зарегистрируйтесь, чтобы привязать гостевые заказы к профилю и видеть историю покупок.</p>'; return; }
+  if (!currentUser) { container.innerHTML = '<p class="empty-state">Заказ можно оформить без аккаунта. Войдите, чтобы сохранить историю покупок.</p>'; return; }
   const statusRu = { new: 'Заявка принята', awaiting_payment: 'Ожидает оплату GRAM', paid: 'GRAM получен · ожидает выдачи', usdt_sent: 'Токен отправлен', completed: 'Выполнено', cancelled: 'Отменён' };
   // GET /api/orders is already scoped by immutable user_id (and the guest-order token).
   // Do not filter by mutable email: that would hide guest-linked orders from the account.
@@ -1780,7 +1780,7 @@ function setupAdmin() {
   const settingsBox = document.getElementById('tonSettingsBox');
   if (settingsBox && !document.getElementById('contactLinksEditor')) {
     const editor = document.createElement('div'); editor.id = 'contactLinksEditor'; editor.style.cssText = 'margin-top:20px;padding-top:16px;border-top:1px solid var(--border);';
-    editor.innerHTML = `<h3 style="margin:0 0 8px;font-size:1.05rem;">Ссылки для связи</h3><p style="color:var(--text-muted);font-size:.88rem;margin-bottom:10px;">Каждая строка: название|ссылка. Например: Telegram|https://t.me/username</p><textarea id="contactLinksInput" rows="5" placeholder="Владелец|https://t.me/username&#10;Телеграм-канал|https://t.me/+invite" style="width:100%;padding:10px;background:rgba(255,255,255,.06);border:1px solid var(--border);border-radius:8px;color:#fff;"></textarea><button type="button" class="btn btn-primary" id="saveContactLinksBtn" style="margin-top:10px;">Сохранить ссылки</button>`;
+    editor.innerHTML = `<h3 style="margin:0 0 8px;font-size:1.05rem;">Ссылки для связи</h3><p style="color:var(--text-muted);font-size:.88rem;margin-bottom:10px;">Формат: название|ссылка. Например: Telegram|https://t.me/username</p><textarea id="contactLinksInput" rows="5" placeholder="Владелец|https://t.me/username&#10;Канал|https://t.me/+invite" style="width:100%;padding:10px;background:rgba(255,255,255,.06);border:1px solid var(--border);border-radius:8px;color:#fff;"></textarea><button type="button" class="btn btn-primary" id="saveContactLinksBtn" style="margin-top:10px;">Сохранить ссылки</button>`;
     settingsBox.appendChild(editor);
     document.getElementById('saveContactLinksBtn').addEventListener('click', async () => {
       const lines = document.getElementById('contactLinksInput').value.split(/\r?\n/).map(x => x.trim()).filter(Boolean);
@@ -2625,7 +2625,7 @@ function renderTonOrderPayment(order, orderTitle, receiveDescription) {
       </div>
     </div>
     <div style="margin-bottom:12px;">
-      <div style="font-size:0.8rem;color:var(--text-muted);margin-bottom:6px;">Обязательный комментарий к переводу (MEMO)</div>
+      <div style="font-size:0.8rem;color:var(--text-muted);margin-bottom:6px;">Обязательный MEMO</div>
       <div style="display:flex;gap:8px;align-items:center;">
         <code id="payMemoCode" style="flex:1;word-break:break-all;font-size:1rem;font-weight:700;background:rgba(255,255,255,0.06);padding:10px 12px;border-radius:10px;border:1px solid var(--border);">${escapeHtml(order.memo)}</code>
         <button type="button" class="btn btn-outline" id="copyMemoBtn" style="white-space:nowrap;padding:10px 12px;">Копировать</button>
@@ -2634,7 +2634,7 @@ function renderTonOrderPayment(order, orderTitle, receiveDescription) {
     <div id="payStatusBlock" style="text-align:center;padding:18px 12px;margin-bottom:12px;">
       <div class="pay-spinner" id="paySpinner" aria-hidden="true"></div>
       <div id="payStatus" style="margin-top:12px;color:var(--text-muted);font-size:0.95rem;">Ожидаем поступление GRAM</div>
-      <div id="payStatusSub" style="margin-top:4px;font-size:0.8rem;color:var(--text-muted);">Проверяем транзакцию в блокчейне по точной сумме и уникальному MEMO.</div>
+      <div id="payStatusSub" style="margin-top:4px;font-size:0.8rem;color:var(--text-muted);">Проверяем сумму и MEMO в блокчейне.</div>
     </div>
     <button type="button" class="btn btn-outline" style="width:100%;" id="cancelPayBtn">Отменить заказ</button>
   `;
@@ -2671,7 +2671,7 @@ function renderTonOrderPayment(order, orderTitle, receiveDescription) {
       spinnerEl.textContent = '✓';
     }
     if (statusEl) statusEl.innerHTML = '<span style="color:#2ecc71;font-weight:600;">Платёж подтверждён в GRAM</span>';
-    if (statusSub) statusSub.textContent = `Получено ${formatTon(hit.valueTon)} GRAM. Следующий шаг — отправка токена продавцом вручную.`;
+    if (statusSub) statusSub.textContent = `Получено ${formatTon(hit.valueTon)} GRAM. Продавец отправит токен вручную.`;
     const cancelBtn = document.getElementById('cancelPayBtn');
     if (cancelBtn) {
       cancelBtn.textContent = 'Закрыть';
@@ -2694,7 +2694,7 @@ function openProductModal(id) {
       <div style="text-align:center;margin-bottom:16px;font-size:3rem;">⭐</div>
       <div class="product-category">Telegram</div>
       <h2 style="margin:8px 0 12px;font-family:'Orbitron',sans-serif;">Telegram Stars</h2>
-      <p style="color:var(--text-muted);line-height:1.5;margin-bottom:18px;">От 50 до 10 000 Stars. Только цифры и латинский username.</p>
+      <p style="color:var(--text-muted);line-height:1.5;margin-bottom:18px;">50–10 000 Stars. Укажите количество и username без @.</p>
       <div class="form-group">
         <label>Количество Stars (50–10000)</label>
         <input type="text" inputmode="numeric" id="starsQty" value="100" maxlength="5" style="width:100%;padding:10px 14px;background:rgba(255,255,255,0.06);border:1px solid var(--border);border-radius:8px;color:#fff;">
@@ -3092,7 +3092,7 @@ function openProductModal(id) {
         </div>
 
         <div style="margin-bottom:12px;">
-          <div style="font-size:0.8rem;color:var(--text-muted);margin-bottom:6px;">Комментарий к переводу <span style="color:#f0a020;">(обязательно)</span></div>
+          <div style="font-size:0.8rem;color:var(--text-muted);margin-bottom:6px;">Обязательный MEMO</div>
           <div style="display:flex;gap:8px;align-items:center;">
             <code id="payMemoCode" style="flex:1;font-size:1rem;font-weight:700;letter-spacing:0.06em;background:rgba(255,255,255,0.06);padding:10px 12px;border-radius:10px;border:1px solid var(--border);color:#fff;">${escapeHtml(order.memo)}</code>
             <button type="button" class="btn btn-outline" id="copyMemoBtn" style="white-space:nowrap;padding:10px 12px;" title="Копировать">⧉</button>
@@ -3100,8 +3100,8 @@ function openProductModal(id) {
         </div>
 
         <div style="background:rgba(240,160,32,0.12);border:1px solid rgba(240,160,32,0.35);border-radius:12px;padding:12px 14px;margin-bottom:14px;font-size:0.85rem;line-height:1.45;color:#f5d9a0;">
-          <strong style="color:#f0a020;">⚠ Комментарий (MEMO) к переводу обязателен.</strong><br>
-          Отправляйте GRAM строго с этим комментарием — без него платёж может не зачислиться автоматически.
+          <strong style="color:#f0a020;">⚠ MEMO обязателен.</strong><br>
+          Без него платёж может не зачислиться автоматически.
         </div>
 
         <div id="payStatusBlock" style="text-align:center;padding:18px 12px;margin-bottom:12px;">
@@ -3110,7 +3110,7 @@ function openProductModal(id) {
             Ожидаем поступление GRAM
           </div>
           <div id="payStatusSub" style="margin-top:4px;font-size:0.8rem;color:var(--text-muted);opacity:0.85;">
-            Как только платёж придёт с этим комментарием, статус обновится
+            Статус обновится после получения платежа с этим MEMO
           </div>
         </div>
 
@@ -3163,7 +3163,7 @@ function openProductModal(id) {
           statusEl.innerHTML = `<span style="color:#2ecc71;font-weight:600;">Оплата получена</span>`;
         }
         if (statusSub) {
-          statusSub.textContent = `Получено ${formatTon(hit.valueTon)} GRAM. Продавцу нужно вручную отправить USDT в сети ${selectedNet} на указанный адрес. Для связи используйте поддержку.`;
+          statusSub.textContent = `Получено ${formatTon(hit.valueTon)} GRAM. Продавец отправит USDT вручную в сети ${selectedNet}.`;
         }
         const cancelBtn = document.getElementById('cancelPayBtn');
         if (cancelBtn) {
