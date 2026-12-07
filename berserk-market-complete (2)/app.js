@@ -1380,6 +1380,7 @@ async function loadPasskeyStatus() {
   const panel = document.getElementById('passkeySecurityPanel');
   const status = document.getElementById('passkeySecurityStatus');
   const button = document.getElementById('passkeyRegisterBtn');
+  const recoverButton = document.getElementById('passkeyRecoverBtn');
   const list = document.getElementById('passkeyList');
   if (!panel || !currentUser) return;
   panel.style.display = currentUser.isRootSession ? 'block' : 'none';
@@ -1387,9 +1388,10 @@ async function loadPasskeyStatus() {
   try {
     const data = await apiRequest('/api/auth/passkeys/status');
     const passkeys = Array.isArray(data.passkeys) ? data.passkeys : [];
+    if (recoverButton) recoverButton.style.display = Number(data.count || 0) > 0 ? '' : 'none';
     if (status) status.textContent = data.count
-      ? 'Зарегистрировано ключей доступа: ' + data.count + '. Для каждого изменяющего действия требуется подтверждение.'
-      : 'Ключ доступа ещё не зарегистрирован. До регистрации изменяющие действия корневой сессии будут заблокированы.';
+      ? 'Зарегистрировано ключей доступа: ' + data.count + '. Изменения подтверждаются ключом.'
+      : 'Windows Hello / FIDO2 не включён. Операции доступны без него.';
     if (button) button.textContent = data.count ? 'Добавить ещё один ключ доступа' : 'Зарегистрировать Windows Hello / FIDO2';
     if (list) list.innerHTML = passkeys.length ? passkeys.map(item => {
       const transports = Array.isArray(item.transports) && item.transports.length ? item.transports.join(', ') : 'не указан';
