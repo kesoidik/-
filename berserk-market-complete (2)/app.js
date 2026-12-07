@@ -635,7 +635,7 @@ async function requestAccountPasswordReset() {
 }
 
 function depositStatusLabel(status) {
-  return ({ awaiting_payment: 'Ожидает перевода', pending_verification: 'Хэш отправлен — ожидает проверки', credited: 'Зачислено', rejected: 'Отклонено', expired: 'Истекла' })[status] || status;
+  return ({ awaiting_payment: 'Ожидает перевода', pending_verification: 'Хэш отправлен — ожидает проверки', credited: 'Зачислено', verified: 'Зачислено', rejected: 'Отклонено', expired: 'Истекла' })[status] || status;
 }
 let userDepositsBefore = null;
 async function loadMoreUserDeposits() {
@@ -647,7 +647,7 @@ async function loadMoreUserDeposits() {
     const query = new URLSearchParams({ limit: '50', before: JSON.stringify(userDepositsBefore) });
     appendDepositFilters(query, 'userDeposit');
     const data = await apiRequest('/api/deposits?' + query.toString());
-    const html = (data.deposits || []).map(d => `<article style="padding:12px;border:1px solid var(--border);border-radius:9px;background:rgba(0,0,0,.12);"><strong>${escapeHtml(d.asset)} · ${escapeHtml(d.network)} — ${escapeHtml(d.paymentAmount || d.amount)} к оплате</strong><span style="margin-left:8px;color:var(--text-muted);font-size:.8rem;">${escapeHtml(depositStatusLabel(d.status))}</span>${d.txHash ? '<p><code style="overflow-wrap:anywhere;">'+escapeHtml(d.txHash)+'</code></p>' : ''}</article>`).join('');
+    const html = (data.deposits || []).map(d => `<article style="padding:12px;border:1px solid var(--border);border-radius:9px;background:rgba(0,0,0,.12);"><strong>${escapeHtml(d.asset)} · ${escapeHtml(d.network)} — ${escapeHtml(d.paymentAmount || d.amount)} к оплате</strong><span style="margin-left:8px;color:var(--text-muted);font-size:.8rem;">${escapeHtml(depositStatusLabel(d.status))}</span>${d.txHash ? '<p><code style="overflow-wrap:anywhere;">'+escapeHtml(d.txHash)+'</code></p>' : ''}${d.status === 'pending_verification' && d.network === 'TON' && d.asset === 'TON' ? '<button type="button" class="btn btn-outline" data-deposit-verify="'+escapeHtml(d.id)+'" style="margin-top:8px;">Проверить ещё раз</button>' : ''}</article>`).join('');
     list.insertAdjacentHTML('beforeend', html);
     userDepositsBefore = data.nextBefore || null;
     button.style.display = userDepositsBefore ? '' : 'none';
