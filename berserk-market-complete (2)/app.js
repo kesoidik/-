@@ -1709,12 +1709,12 @@ function setupAdmin() {
     const network = document.getElementById('depositWalletNetwork')?.value || '';
     const asset = document.getElementById('depositWalletAsset')?.value || '';
     const box = document.getElementById('depositTokenConfig');
-    const needsToken = ['TON','SOL','ETH','BNB','BASE'].includes(network) && ['USDT','USDC'].includes(asset);
+    const needsToken = ['TON','SOL','ETH','BNB','BASE','TRX'].includes(network) && ['USDT','USDC'].includes(asset);
     if (box) box.style.display = needsToken ? 'grid' : 'none';
     const label = document.querySelector('label[for="depositWalletTokenAddress"]');
     const input = document.getElementById('depositWalletTokenAddress');
-    if (label) label.textContent = network === 'SOL' ? 'SPL mint (Solana)' : network === 'TON' ? 'Jetton master-контракт (сеть GRAM)' : 'ERC-20 contract (' + (network || 'EVM') + ')';
-    if (input) input.placeholder = network === 'SOL' ? 'Адрес mint Solana' : network === 'TON' ? 'EQ… / UQ… / 0:…' : '0x…';
+    if (label) label.textContent = network === 'SOL' ? 'SPL mint (Solana)' : network === 'TON' ? 'Jetton master-контракт (сеть GRAM)' : network === 'TRX' ? 'TRC-20 contract (TRON)' : 'ERC-20 contract (' + (network || 'EVM') + ')';
+    if (input) input.placeholder = network === 'SOL' ? 'Адрес mint Solana' : network === 'TON' ? 'EQ… / UQ… / 0:…' : network === 'TRX' ? 'T…' : '0x…';
   };
   document.getElementById('depositWalletNetwork')?.addEventListener('change', syncDepositTokenConfig);
   document.getElementById('depositWalletAsset')?.addEventListener('change', syncDepositTokenConfig);
@@ -1729,7 +1729,7 @@ function setupAdmin() {
     if (!isValidAddressForNetwork(address, network)) { showToast('Адрес не соответствует выбранной сети: ' + networkAddressHint(network), 'error'); return; }
     if (['TON','SOL','ETH','BNB','BASE'].includes(network) && ['USDT','USDC'].includes(asset)) {
       if (!isValidAddressForNetwork(tokenAddress, network)) {
-        showToast(network === 'SOL' ? 'Укажите корректный SPL mint Solana' : network === 'TON' ? 'Укажите корректный Jetton master-контракт GRAM' : 'Укажите корректный ERC-20 contract', 'error');
+        showToast(network === 'SOL' ? 'Укажите корректный SPL mint Solana' : network === 'TON' ? 'Укажите корректный Jetton master-контракт GRAM' : network === 'TRX' ? 'Укажите корректный TRC-20 contract TRON' : 'Укажите корректный ERC-20 contract', 'error');
         return;
       }
       if (!Number.isInteger(decimals) || decimals < 0 || decimals > 18) { showToast('Decimals должны быть целым числом от 0 до 18', 'error'); return; }
