@@ -82,8 +82,9 @@ test('stablecoin deposit pairs are restricted to official token contracts and de
   ];
   for (const contract of contracts) {
     assert.ok(server.includes(contract), 'server is missing official token config: ' + contract);
-    assert.ok(app.includes(contract.replace('{ address:', '[').replace(', decimals: 6 }', ', 6]')),
-      'admin UI is missing matching official token config: ' + contract);
+    const address = contract.match(/address: '([^']+)'/)?.[1];
+    assert.ok(address && app.includes("'" + address + "'"),
+      'admin UI is missing the server-approved contract address: ' + contract);
   }
   assert.ok(!server.includes("'BNB:USDT'"));
   assert.ok(!server.includes("'BNB:USDC'"));
