@@ -1616,6 +1616,8 @@ function setupAdmin() {
   document.getElementById('refreshAdminUsersBtn')?.addEventListener('click', loadAdminUsers);
   document.getElementById('adminUsersTableBody')?.addEventListener('click', handleAdminUserAction);
   document.getElementById('refreshAdminAuditBtn')?.addEventListener('click', () => loadAdminAudit(true));
+  document.getElementById('refreshAdminDepositsBtn')?.addEventListener('click', () => loadAdminDeposits(true));
+  document.getElementById('adminDepositsMoreBtn')?.addEventListener('click', () => loadAdminDeposits(false));
   document.getElementById('adminAuditMoreBtn')?.addEventListener('click', () => loadAdminAudit(false));
   document.getElementById('adminGoAccountBtn')?.addEventListener('click', () => navigateTo('account'));
   document.getElementById('logoutBtn').addEventListener('click', logout);
@@ -1806,6 +1808,31 @@ async function handleAdminUserAction(event) {
 }
 
 let adminAuditBefore = null;
+let adminDepositsBefore = null;
+async function loadAdminDeposits(reset = true) {
+  const status = document.getElementById('adminDepositsStatus');
+  const body = document.getElementById('adminDepositsTableBody');
+  const more = document.getElementById('adminDepositsMoreBtn');
+  if (!status || !body) return;
+  if (reset) { adminDepositsBefore = null; body.innerHTML = ''; }
+  status.textContent = 'Загрузка истории пополнений…';
+  try {
+    const query = new URLSearchParams({ limit: '50' });
+    if (adminDepositsBefore) query.set('before', String(adminDepositsBefore));
+    const result = await apiRequest('/api/admin/deposits?' + query.toString());
+    const deposits = Array.isArray(result.deposits) ? result.deposits : [];
+    const rows = deposits.map(d => '<tr><td>' + escapeHtml(formatSecurityDate(d.createdAt)) + '</td><td>#' + Number(d.userId) + (d.email ? '<div style="color:var(--text-muted);font-size:.8rem;">' + escapeHtml(d.email) + '</div>' : '') + '</td><td>' + escapeHtml(d.asset) + '</td><td>' + escapeHtml(d.network) + '</td><td>' + escapeHtml(d.paymentAmount || d.amount) + '</td><td>' + escapeHtml(d.status) + '</td><td style="max-width:180px;overflow-wrap:anywhere;">' + escapeHtml(d.txHash || '—') + '</td></tr>').join('');
+    body.insertAdjacentHTML('beforeend', rows);
+    adminDepositsBefore = result.nextBefore || null;
+    more.style.display = adminDepositsBefore ? '' : 'none';
+    status.textContent = deposits.length ? 'Показано заявок: ' + body.querySelectorAll('tr').length : (reset ? 'Заявок пока нет.' : 'Больше заявок нет.');
+  } catch (error) {
+    status.textContent = 'Не удалось загрузить историю: ' + (error.message || 'ошибка');
+    if (reset) body.innerHTML = '<tr><td colspan="7">Ошибка загрузки.</td></tr>';
+    more.style.display = 'none';
+  }
+}
+
 async function loadAdminAudit(reset = true) {
   const status = document.getElementById('adminAuditStatus');
   const body = document.getElementById('adminAuditTableBody');
@@ -1847,6 +1874,7 @@ async function showDashboard() {
   updateStats();
   renderAdminTable();
   loadAdminAudit(true);
+  loadAdminDeposits(true);
   loadAdminUsers();
   try { await loadOrders(); } catch (error) { showToast(error.message, 'error'); }
 }
