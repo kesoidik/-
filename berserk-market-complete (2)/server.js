@@ -1565,14 +1565,15 @@ async function verifyTonNativeDeposit(depositId, userId) {
     if (existingLedger) throw new Error('Deposit ledger exists before verified status');
     const amountAtomic = decimalAmountToAtomic(String(current.payment_amount || current.amount), 9);
     const balanceAtomic = canonicalBalanceAtomic(amountAtomic, 9);
-    const balance = db.prepare('SELECT amount_atomic FROM account_balances WHERE user_id=? AND asset=?').get(userId, 'TON');
+    const creditedAsset = deposit.asset === 'GRAM' ? 'GRAM' : 'TON';
+    const balance = db.prepare('SELECT amount_atomic FROM account_balances WHERE user_id=? AND asset=?').get(userId, creditedAsset);
     const nextBalance = BigInt(balance?.amount_atomic || '0') + balanceAtomic;
     const now = Date.now();
     db.prepare(`INSERT INTO balance_ledger(user_id,asset,amount_atomic,entry_type,reference_id,amount_decimals,created_at)
-      VALUES(?,?,?,?,?,?,?)`).run(userId, 'TON', amountAtomic.toString(), 'deposit', deposit.id, 9, now);
+      VALUES(?,?,?,?,?,?,?)`).run(userId, creditedAsset, amountAtomic.toString(), 'deposit', deposit.id, 9, now);
     db.prepare(`INSERT INTO account_balances(user_id,asset,amount_atomic,updated_at) VALUES(?,?,?,?)
-      ON CONFLICT(user_id,asset) DO UPDATE SET amount_atomic=excluded.amount_atomic,updated_at=excluded.updated_at`)
-      .run(userId, 'TON', nextBalance.toString(), now);
+      ON CONFLICT(user_id,asset) DO UPDATE SET amount_atomic=excluded.amount_atomic,updated_at=excluded.amount_atomic,updated_at=excluded.updated_at`)
+      .run(userId, creditedAsset, nextBalance.toString(), now);
     const changed = db.prepare("UPDATE deposit_requests SET status='verified',verified_at=? WHERE id=? AND user_id=? AND status='pending_verification' AND tx_hash=?")
       .run(now, deposit.id, userId, deposit.tx_hash);
     if (Number(changed.changes) !== 1) throw new Error('Deposit status transition conflict');
@@ -1582,7 +1583,7 @@ async function verifyTonNativeDeposit(depositId, userId) {
       credited: true,
       status: 'verified',
       creditedAmount: atomicToDecimal(amountAtomic, 9),
-      asset: 'TON',
+      asset: creditedAsset,
       senderTransactionHash: rawCheck.senderTransactionHash,
       recipientTransactionHash: rawCheck.recipientTransactionHash
     };
