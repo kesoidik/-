@@ -981,7 +981,7 @@ function canonicalTonAddress(value) {
 }
 async function solanaRpcCall(method, params) {
   const endpoint = String(process.env.SOLANA_RPC_URL || 'https://api.mainnet-beta.solana.com').trim();
-  if (!/^https?:\/\//i.test(endpoint)) throw Object.assign(new Error('Некорректный SOLANA_RPC_URL'), { status: 503 });
+  if (!/^https:\/\//i.test(endpoint)) throw Object.assign(new Error('SOLANA_RPC_URL должен использовать HTTPS'), { status: 503 });
   const response = await fetch(endpoint, {
     method: 'POST',
     headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
