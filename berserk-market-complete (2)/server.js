@@ -1109,7 +1109,7 @@ async function verifyTonJettonDeposit(depositId, userId) {
   }
   if (!methodResponse.ok) throw Object.assign(new Error(`Провайдер GRAM вернул HTTP ${methodResponse.status} при проверке Jetton-кошелька`), { status: 502 });
   const methodResult = await methodResponse.json();
-  if (methodResult?.success !== true || Number(methodResult.exit_code) !== 0 || !Array.isArray(methodResult.stack)) {
+  if (methodResult?.success !== true || Number(methodResult.exit_code) !== 0 || !Array.isArray(methodResult.stack) || methodResult.stack.length !== 1) {
     return { verified: false, credited: false, status: 'pending_verification', message: 'Не удалось достоверно получить Jetton-кошелёк из master-контракта. Средства не зачислены.' };
   }
   const jettonWalletAddress = decodeTonStackAddress(methodResult.stack[0]);
@@ -1274,7 +1274,11 @@ function cleanDepositWallets(raw) {
     if (!DEPOSIT_ASSETS.includes(asset)) throw Object.assign(new Error('Неизвестный актив в адресе №' + (index + 1)), { status: 400 });
     if (!validateWallet(address, network)) throw Object.assign(new Error('Некорректный адрес ' + network + ' в записи №' + (index + 1)), { status: 400 });
     if (network === 'TON' && ['USDT','USDC'].includes(asset)) {
-      if (!canonicalTonAddress(tokenAddress)) throw Object.assign(new Error('Для TON Jetton укажите корректный адрес master-контракта в записи №' + (index + 1)), { status: 400 });
+      if (!canonicalTonAddress(tokenAddress)) throw Object.assign(new Error('Для GRAM Jetton укажите корректный адрес master-контракта в записи №' + (index + 1)), { status: 400 });
+      if (!Number.isInteger(assetDecimals) || assetDecimals < 0 || assetDecimals > 18) throw Object.assign(new Error('Укажите точную decimals токена (0–18) в записи №' + (index + 1)), { status: 400 });
+    }
+    if (network === 'SOL' && ['USDT','USDC'].includes(asset)) {
+      if (!validateWallet(tokenAddress, 'SOL')) throw Object.assign(new Error('Для Solana SPL укажите корректный адрес mint в записи №' + (index + 1)), { status: 400 });
       if (!Number.isInteger(assetDecimals) || assetDecimals < 0 || assetDecimals > 18) throw Object.assign(new Error('Укажите точную decimals токена (0–18) в записи №' + (index + 1)), { status: 400 });
     }
     const key = network + ':' + asset;
