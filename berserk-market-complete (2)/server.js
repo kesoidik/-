@@ -1698,6 +1698,9 @@ async function routeApi(req, res, url) {
     if (!/^(?:0|[1-9][0-9]{0,11})(?:[.][0-9]{1,18})?$/.test(amount) || !/[1-9]/.test(amount)) return sendJson(res, 400, { error: 'Укажите корректную сумму' });
     const wallet = getDepositWallets().find(item => item.enabled && item.network === network && item.asset === asset);
     if (!wallet) return sendJson(res, 400, { error: 'Пополнение этим активом в выбранной сети сейчас недоступно' });
+    if (!isValidDepositWalletConfig(network, asset, wallet)) {
+      return sendJson(res, 400, { error: 'Для этой сети не настроены корректные адрес получателя, token contract / mint и decimals' });
+    }
     let paymentAmount;
     try { paymentAmount = createUniqueDepositPaymentAmount(network, asset, wallet.address, amount, wallet.decimals ?? null); }
     catch (error) { return sendJson(res, error.status || 400, { error: error.message || 'Не удалось рассчитать сумму к оплате' }); }
