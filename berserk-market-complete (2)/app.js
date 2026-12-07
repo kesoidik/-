@@ -1725,7 +1725,8 @@ function setupAdmin() {
     const asset = document.getElementById('depositWalletAsset')?.value || '';
     const address = (document.getElementById('depositWalletAddress')?.value || '').trim();
     const tokenAddress = (document.getElementById('depositWalletTokenAddress')?.value || '').trim();
-    const decimals = Number(document.getElementById('depositWalletDecimals')?.value);
+    const decimalsInput = String(document.getElementById('depositWalletDecimals')?.value ?? '').trim();
+    const decimals = decimalsInput === '' ? NaN : Number(decimalsInput);
     if (!isValidAddressForNetwork(address, network)) { showToast('Адрес не соответствует выбранной сети: ' + networkAddressHint(network), 'error'); return; }
     if (['TON','SOL','ETH','BNB','BASE'].includes(network) && ['USDT','USDC'].includes(asset)) {
       if (!isValidAddressForNetwork(tokenAddress, network)) {
