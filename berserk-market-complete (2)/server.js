@@ -1221,14 +1221,18 @@ async function routeApi(req, res, url) {
     checkRateLimit(req, 'deposits-list', 30, 60_000);
     const requestedLimit = Number(url.searchParams.get('limit') || 50);
     const limit = Number.isSafeInteger(requestedLimit) ? Math.min(100, Math.max(1, requestedLimit)) : 50;
-    const beforeCreatedAt = Number(url.searchParams.get('before') || 0);
-    const rows = beforeCreatedAt > 0
+    let cursor = null;
+    try { cursor = url.searchParams.get('before') ? JSON.parse(url.searchParams.get('before')) : null; } catch {}
+    const cursorValid = cursor && Number.isSafeInteger(Number(cursor.createdAt)) && typeof cursor.id === 'string';
+    const rows = cursorValid
       ? db.prepare(`SELECT id,network,asset,wallet_address AS address,amount,COALESCE(payment_amount,amount) AS paymentAmount,memo,status,tx_hash AS txHash,created_at AS createdAt,submitted_at AS submittedAt
-        FROM deposit_requests WHERE user_id=? AND created_at<? ORDER BY created_at DESC LIMIT ?`).all(user.id, beforeCreatedAt, limit)
+        FROM deposit_requests WHERE user_id=? AND (created_at<? OR (created_at=? AND id<?))
+        ORDER BY created_at DESC,id DESC LIMIT ?`).all(user.id, Number(cursor.createdAt), Number(cursor.createdAt), cursor.id, limit)
       : db.prepare(`SELECT id,network,asset,wallet_address AS address,amount,COALESCE(payment_amount,amount) AS paymentAmount,memo,status,tx_hash AS txHash,created_at AS createdAt,submitted_at AS submittedAt
-        FROM deposit_requests WHERE user_id=? ORDER BY created_at DESC LIMIT ?`).all(user.id, limit);
+        FROM deposit_requests WHERE user_id=? ORDER BY created_at DESC,id DESC LIMIT ?`).all(user.id, limit);
     const balances = db.prepare('SELECT asset,amount_atomic AS amountAtomic,updated_at AS updatedAt FROM account_balances WHERE user_id=? ORDER BY asset').all(user.id);
-    return sendJson(res, 200, { deposits: rows, balances, nextBefore: rows.length === limit ? rows[rows.length - 1].createdAt : null });
+    const last = rows[rows.length - 1];
+    return sendJson(res, 200, { deposits: rows, balances, nextBefore: rows.length === limit && last ? { createdAt: last.createdAt, id: last.id } : null });
   }
   if (pathname === '/api/deposits' && method === 'POST') {
     requireAuth(user);
@@ -2185,15 +2189,20 @@ async function routeApi(req, res, url) {
     checkRateLimit(req, 'admin-deposits-read', 30, 60_000);
     const requestedLimit = Number(url.searchParams.get('limit') || 50);
     const limit = Number.isSafeInteger(requestedLimit) ? Math.min(100, Math.max(1, requestedLimit)) : 50;
-    const beforeId = Number(url.searchParams.get('before') || 0);
-    const rows = beforeId > 0
+    let cursor = null;
+    try { cursor = url.searchParams.get('before') ? JSON.parse(url.searchParams.get('before')) : null; } catch {}
+    const cursorValid = cursor && Number.isSafeInteger(Number(cursor.createdAt)) && typeof cursor.id === 'string';
+    const rows = cursorValid
       ? db.prepare(`SELECT d.id,d.user_id AS userId,u.email,d.network,d.asset,d.amount,d.payment_amount AS paymentAmount,
           d.wallet_address AS address,d.memo,d.status,d.tx_hash AS txHash,d.created_at AS createdAt,d.submitted_at AS submittedAt
-        FROM deposit_requests d JOIN users u ON u.id=d.user_id WHERE d.id<? ORDER BY d.created_at DESC,d.id DESC LIMIT ?`).all(beforeId, limit)
+        FROM deposit_requests d JOIN users u ON u.id=d.user_id
+        WHERE d.created_at<? OR (d.created_at=? AND d.id<?)
+        ORDER BY d.created_at DESC,d.id DESC LIMIT ?`).all(Number(cursor.createdAt), Number(cursor.createdAt), cursor.id, limit)
       : db.prepare(`SELECT d.id,d.user_id AS userId,u.email,d.network,d.asset,d.amount,d.payment_amount AS paymentAmount,
           d.wallet_address AS address,d.memo,d.status,d.tx_hash AS txHash,d.created_at AS createdAt,d.submitted_at AS submittedAt
         FROM deposit_requests d JOIN users u ON u.id=d.user_id ORDER BY d.created_at DESC,d.id DESC LIMIT ?`).all(limit);
-    return sendJson(res, 200, { deposits: rows, nextBefore: rows.length === limit ? rows[rows.length - 1].id : null });
+    const last = rows[rows.length - 1];
+    return sendJson(res, 200, { deposits: rows, nextBefore: rows.length === limit && last ? { createdAt: last.createdAt, id: last.id } : null });
   }
 
   if (pathname === '/api/admin/audit' && method === 'GET') {
