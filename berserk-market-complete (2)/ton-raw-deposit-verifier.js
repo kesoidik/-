@@ -97,8 +97,9 @@ function traceHasMessagePath(transactions, fromHash, toHash) {
   while (queue.length) {
     const currentHash = queue.shift();
     const transaction = byHash.get(currentHash);
-    if (!transaction) continue;
+    if (!transaction || !successfulOrdinaryTransaction(transaction)) continue;
     for (const message of Array.isArray(transaction.out_msgs) ? transaction.out_msgs : []) {
+      if (message?.bounced === true) continue;
       const nextHash = byIncomingHash.get(tonHashToHex(message?.hash));
       if (!nextHash || visited.has(nextHash)) continue;
       if (nextHash === target) return true;
@@ -160,7 +161,7 @@ function verifyJettonNotificationTrace(trace, deposit, jettonWalletAddress, cano
         || !successfulOrdinaryTransaction(recipientTx)
         || !Number.isFinite(recipientTime) || recipientTime < minTime
         || recipientTime < submittedTime
-        || (Array.isArray(recipientTx.out_msgs) && recipientTx.out_msgs.length !== 0)
+        || !Array.isArray(recipientTx.out_msgs) || recipientTx.out_msgs.length !== 0
         || incoming?.bounced === true
         || canonicalizeAddress(incoming?.source || '') !== expectedJettonWallet
         || canonicalizeAddress(incoming?.destination || '') !== expectedOwner) {
@@ -206,8 +207,9 @@ function successfulOrdinaryTransaction(transaction) {
 }
 
 function decimalToAtomic(value, decimals = 9) {
-  const match = String(value).match(/^(0|[1-9][0-9]{0,11})(?:\.([0-9]{1,9}))?$/);
-  if (!match) throw new Error('invalid decimal amount');
+  if (!Number.isInteger(decimals) || decimals < 0 || decimals > 18) throw new Error('invalid decimals');
+  const match = String(value).match(/^(0|[1-9][0-9]{0,11})(?:\.([0-9]+))?$/);
+  if (!match || (match[2] || '').length > decimals) throw new Error('invalid decimal amount');
   const fraction = (match[2] || '').padEnd(decimals, '0');
   return BigInt(match[1]) * (10n ** BigInt(decimals)) + BigInt(fraction || '0');
 }
