@@ -927,6 +927,29 @@ function createUniqueDepositPaymentAmount(network, asset, walletAddress, request
   }
   throw Object.assign(new Error('Не удалось подобрать свободную уникальную сумму. Попробуйте создать заявку ещё раз.'), { status: 409 });
 }
+function normalizeDepositTxHash(network, rawValue) {
+  const raw = String(rawValue || '').trim();
+  if (network === 'TON') {
+    if (/^[a-f0-9]{64}$/i.test(raw)) return raw.toLowerCase();
+    if (!/^[A-Za-z0-9_+/-]{43}=?$/.test(raw)) throw Object.assign(new Error('Укажите корректный TON transaction hash'), { status: 400 });
+    const base64 = raw.replace(/-/g, '+').replace(/_/g, '/') + (raw.endsWith('=') ? '' : '=');
+    const bytes = Buffer.from(base64, 'base64');
+    if (bytes.length !== 32) throw Object.assign(new Error('Укажите корректный TON transaction hash'), { status: 400 });
+    return bytes.toString('hex');
+  }
+  if (['ETH','BNB','BASE','TRX'].includes(network)) {
+    if (!/^(?:0x)?[a-f0-9]{64}$/i.test(raw)) throw Object.assign(new Error('Укажите корректный хэш транзакции для выбранной сети'), { status: 400 });
+    return raw.replace(/^0x/i, '').toLowerCase();
+  }
+  if (network === 'SOL') {
+    if (!/^[1-9A-HJ-NP-Za-km-z]{80,100}$/.test(raw)) throw Object.assign(new Error('Укажите корректную подпись транзакции Solana'), { status: 400 });
+    return raw;
+  }
+  if (raw.length < 32 || raw.length > 160 || !/^[A-Za-z0-9_+\/-]+={0,2}$/.test(raw)) {
+    throw Object.assign(new Error('Проверьте хэш транзакции'), { status: 400 });
+  }
+  return raw;
+}
 function getDepositWallets() {
   const raw = db.prepare('SELECT value FROM settings WHERE key=?').get('depositWallets')?.value;
   if (!raw) return [{ network: 'TON', asset: 'TON', address: getTonAddress(), enabled: true }];
@@ -1229,10 +1252,12 @@ async function routeApi(req, res, url) {
     requireAuth(user);
     checkRateLimit(req, 'deposit-submit-tx', 6, 60_000);
     const body = await readBody(req, 4000);
-    const txHash = String(body.txHash || '').trim();
-    if (txHash.length < 32 || txHash.length > 160 || !/^[A-Za-z0-9_-]+$/.test(txHash)) return sendJson(res, 400, { error: 'Проверьте хэш транзакции' });
+    const submittedHash = String(body.txHash || '').trim();
     const deposit = db.prepare('SELECT id,network,status,tx_hash FROM deposit_requests WHERE id=? AND user_id=?').get(depositTxMatch[1], user.id);
     if (!deposit) return sendJson(res, 404, { error: 'Заявка не найдена' });
+    let txHash;
+    try { txHash = normalizeDepositTxHash(deposit.network, submittedHash); }
+    catch (error) { return sendJson(res, error.status || 400, { error: error.message || 'Проверьте хэш транзакции' }); }
     if (deposit.status !== 'awaiting_payment') return sendJson(res, 409, { error: 'Для этой заявки хэш уже отправлен или заявка закрыта' });
     try {
       const result = db.prepare(`UPDATE deposit_requests SET tx_hash=?,status='pending_verification',submitted_at=?
