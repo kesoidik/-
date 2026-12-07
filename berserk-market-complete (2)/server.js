@@ -1627,7 +1627,7 @@ function cleanDepositWallets(raw) {
       throw Object.assign(new Error('Для ' + network + ' укажите корректный token contract / mint и точную decimals (0–18) в записи №' + (index + 1)), { status: 400 });
     }
     if (['USDT','USDC'].includes(asset) && !['TON','SOL'].includes(network) && Number(assetDecimals) < 4) throw Object.assign(new Error('Для сети ' + network + ' без memo требуется минимум 4 знака после запятой у токена.'), { status: 400 });
-    if (!['GRAM','USDT','USDC'].includes(asset) && !isValidDepositWalletConfig(network, asset, { tokenAddress, decimals: assetDecimals })) {
+    if (!['GRAM','USDT','USDC'].includes(asset) && !isValidDepositWalletConfig(network, asset, { address, tokenAddress, decimals: assetDecimals })) {
       throw Object.assign(new Error('Актив ' + asset + ' не поддерживается в сети ' + network), { status: 400 });
     }
     const key = network + ':' + asset;
