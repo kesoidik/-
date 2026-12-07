@@ -373,6 +373,30 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_webauthn_challenges_expiry ON webauthn_challenges(expires_at);
 `);
 db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_backup_email_unique ON users(LOWER(backup_email)) WHERE backup_email IS NOT NULL AND backup_email <> ''");
+const duplicatePrimaryEmail = db.prepare("SELECT LOWER(email) AS normalized,COUNT(*) AS total FROM users GROUP BY LOWER(email) HAVING COUNT(*)>1 LIMIT 1").get();
+if (duplicatePrimaryEmail) throw new Error('В базе найдены основные email, отличающиеся только регистром. Исправьте дубликаты перед запуском.');
+db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_unique_lower ON users(LOWER(email))");
+db.exec(`
+  CREATE TRIGGER IF NOT EXISTS users_primary_email_not_backup_insert BEFORE INSERT ON users
+  WHEN EXISTS(SELECT 1 FROM users WHERE LOWER(backup_email)=LOWER(NEW.email))
+    OR (NEW.backup_email IS NOT NULL AND LOWER(NEW.backup_email)=LOWER(NEW.email))
+  BEGIN SELECT RAISE(ABORT,'email already used as a backup address'); END;
+  CREATE TRIGGER IF NOT EXISTS users_primary_email_not_backup_update BEFORE UPDATE OF email ON users
+  WHEN EXISTS(SELECT 1 FROM users WHERE id<>NEW.id AND LOWER(backup_email)=LOWER(NEW.email))
+    OR (NEW.backup_email IS NOT NULL AND LOWER(NEW.backup_email)=LOWER(NEW.email))
+  BEGIN SELECT RAISE(ABORT,'email already used as a backup address'); END;
+  CREATE TRIGGER IF NOT EXISTS users_backup_email_not_primary_insert BEFORE INSERT ON users
+  WHEN NEW.backup_email IS NOT NULL AND NEW.backup_email<>'' AND EXISTS(SELECT 1 FROM users WHERE LOWER(email)=LOWER(NEW.backup_email))
+  BEGIN SELECT RAISE(ABORT,'backup email already used as a primary address'); END;
+  CREATE TRIGGER IF NOT EXISTS users_backup_email_not_primary_update BEFORE UPDATE OF backup_email ON users
+  WHEN NEW.backup_email IS NOT NULL AND NEW.backup_email<>'' AND (
+    LOWER(NEW.email)=LOWER(NEW.backup_email)
+    OR EXISTS(SELECT 1 FROM users WHERE id<>NEW.id AND LOWER(email)=LOWER(NEW.backup_email))
+  )
+  BEGIN SELECT RAISE(ABORT,'backup email already used as a primary address'); END;
+`);
+const legacyEmailConflict = db.prepare("SELECT p.id AS primary_user_id,b.id AS backup_user_id FROM users p JOIN users b ON LOWER(p.email)=LOWER(b.backup_email) WHERE p.id<>b.id OR LOWER(p.email)=LOWER(p.backup_email) LIMIT 1").get();
+if (legacyEmailConflict) console.warn('Legacy primary/backup email overlap detected; new conflicting changes are blocked until the existing backup address is corrected.');
 
 // Upgrade databases created by earlier authenticated-only versions.
 // A guest order has no user_id; its private browser token is stored as a hash only.
@@ -1985,6 +2009,7 @@ async function routeApi(req, res, url) {
     if (purpose === 'primary' && targetEmail === account.email.toLowerCase()) {
       return sendJson(res, 409, { error: 'Этот адрес уже является основным.' });
     }
+    if (purpose === 'primary' && targetEmail === String(account.backup_email || '').toLowerCase()) return sendJson(res, 409, { error: 'Основной и резервный email должны отличаться.' });
     if (purpose === 'backup' && targetEmail === String(account.backup_email || '').toLowerCase()) {
       return sendJson(res, 409, { error: 'Этот адрес уже указан как резервный.' });
     }
@@ -2740,6 +2765,7 @@ async function routeApi(req, res, url) {
     if (!OWNER_USER_ID && OWNER_EMAIL && email === OWNER_EMAIL) {
       return sendJson(res, 403, { error: 'Аккаунт владельца уже создаётся сервером. Войдите с настроенными данными.' });
     }
+    if (db.prepare('SELECT 1 FROM users WHERE LOWER(backup_email)=?').get(email)) return sendJson(res, 409, { error: 'Этот email уже указан как резервный адрес другого аккаунта.' });
     const role = 'customer';
     try {
       const result = db.prepare('INSERT INTO users(email,password_hash,role,created_at) VALUES(?,?,?,?)').run(email, hashPassword(password), role, Date.now());
@@ -3269,6 +3295,11 @@ const server = http.createServer(async (req, res) => {
     if (!error.status) console.error(error);
   }
 });
+
+server.headersTimeout = 15_000;
+server.requestTimeout = 60_000;
+server.keepAliveTimeout = 5_000;
+server.maxHeadersCount = 100;
 
 server.listen(PORT, HOST, () => {
   console.log(`Berserk Market работает: http://localhost:${PORT}`);
