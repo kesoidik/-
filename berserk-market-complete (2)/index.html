@@ -105,11 +105,11 @@
             </div>
             <button type="button" id="depositCreateBtn" class="btn btn-primary" style="margin-top:10px;">Создать заявку на пополнение</button>
             <p id="depositPanelStatus" role="status" aria-live="polite" style="color:var(--text-muted);font-size:.8rem;margin:9px 0;">Загрузка способов пополнения…</p>
-            <div id="accountDepositBalances" style="padding:10px 12px;border:1px solid var(--border);border-radius:8px;margin-top:10px;font-size:.9rem;">Баланс TON: загрузка…</div>
+            <div id="accountDepositBalances" style="padding:10px 12px;border:1px solid var(--border);border-radius:8px;margin-top:10px;font-size:.9rem;">Баланс GRAM: загрузка…</div>
             <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:8px;margin-top:12px;">
               <div><label for="userDepositPeriod">Период</label><select id="userDepositPeriod" style="width:100%;padding:8px;background:rgba(255,255,255,.06);color:var(--text);border:1px solid var(--border);border-radius:8px;"><option value="all">За всё время</option><option value="today">Сегодня</option><option value="yesterday">Вчера</option><option value="week">На этой неделе</option><option value="month">За месяц</option></select></div>
               <div><label for="userDepositState">Статус (можно несколько)</label><select id="userDepositState" multiple size="2" style="width:100%;padding:8px;background:rgba(255,255,255,.06);color:var(--text);border:1px solid var(--border);border-radius:8px;"><option value="successful">Успешные</option><option value="processing">В обработке</option><option value="rejected">Отклонённые</option></select></div>
-              <div><label for="userDepositNetwork">Сеть (можно несколько)</label><select id="userDepositNetwork" multiple size="3" style="width:100%;padding:8px;background:rgba(255,255,255,.06);color:var(--text);border:1px solid var(--border);border-radius:8px;"><option value="TON">TON</option><option value="SOL">Solana</option><option value="TRX">TRON</option><option value="ETH">Ethereum</option><option value="BNB">BNB Smart Chain</option><option value="BASE">Base</option></select></div>
+              <div><label for="userDepositNetwork">Сеть (можно несколько)</label><select id="userDepositNetwork" multiple size="3" style="width:100%;padding:8px;background:rgba(255,255,255,.06);color:var(--text);border:1px solid var(--border);border-radius:8px;"><option value="TON">GRAM</option><option value="SOL">Solana</option><option value="TRX">TRON</option><option value="ETH">Ethereum</option><option value="BNB">BNB Smart Chain</option><option value="BASE">Base</option></select></div>
             </div>
             <div id="depositRequestsList" style="display:grid;gap:10px;margin-top:12px;"></div>
             <button type="button" class="btn btn-outline" id="depositHistoryMoreBtn" style="display:none;margin-top:12px;">Загрузить ещё заявки</button>
@@ -316,13 +316,13 @@
 
           <!-- TON payment settings -->
           <div class="admin-settings glass" id="tonSettingsBox" style="margin-bottom:20px;padding:18px 20px;">
-            <h3 style="margin:0 0 8px;font-size:1.05rem;">Оплата в TON</h3>
-            <p style="color:var(--text-muted);font-size:0.9rem;margin-bottom:12px;">Постоянный адрес для всех заказов (сеть TON). Можно сменить, если потеряете доступ к кошельку.</p>
+            <h3 style="margin:0 0 8px;font-size:1.05rem;">Оплата в GRAM</h3>
+            <p style="color:var(--text-muted);font-size:0.9rem;margin-bottom:12px;">Постоянный адрес для всех заказов (сеть GRAM). Можно сменить, если потеряете доступ к кошельку.</p>
             <div class="form-group" style="margin-bottom:10px;">
-              <label>Адрес TON-кошелька</label>
+              <label>Адрес GRAM-кошелька</label>
               <input type="text" id="tonPaymentAddress" spellcheck="false" autocomplete="off" style="width:100%;font-family:monospace;font-size:0.85rem;">
             </div>
-            <button type="button" id="saveTonAddressBtn" class="btn btn-primary">Сохранить адрес TON</button>
+            <button type="button" id="saveTonAddressBtn" class="btn btn-primary">Сохранить адрес GRAM</button>
             <span id="tonAddressSaved" style="margin-left:10px;color:var(--success);display:none;font-size:0.9rem;">Сохранено</span>
             <div style="margin-top:22px;padding-top:18px;border-top:1px solid var(--border);">
               <h3 style="margin:0 0 7px;font-size:1.02rem;">Кошельки для пополнения</h3>
@@ -330,9 +330,9 @@
               <div id="depositWalletList" style="display:grid;gap:9px;margin-bottom:14px;"></div>
               <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:9px;align-items:end;">
                 <div class="form-group" style="margin:0;"><label for="depositWalletAsset">Актив</label><select id="depositWalletAsset" style="width:100%;"><option>USDT</option><option>USDC</option><option>TON</option><option>SOL</option><option>ETH</option><option>BNB</option><option>TRX</option></select></div>
-                <div class="form-group" style="margin:0;"><label for="depositWalletNetwork">Сеть</label><select id="depositWalletNetwork" style="width:100%;"><option value="TON">TON</option><option value="SOL">Solana</option><option value="TRX">TRON</option><option value="ETH">Ethereum</option><option value="BNB">BNB Smart Chain</option><option value="BASE">Base</option></select></div>
+                <div class="form-group" style="margin:0;"><label for="depositWalletNetwork">Сеть</label><select id="depositWalletNetwork" style="width:100%;"><option value="TON">GRAM</option><option value="SOL">Solana</option><option value="TRX">TRON</option><option value="ETH">Ethereum</option><option value="BNB">BNB Smart Chain</option><option value="BASE">Base</option></select></div>
                 <div class="form-group" style="margin:0;grid-column:span 2;"><label for="depositWalletAddress">Адрес кошелька</label><input id="depositWalletAddress" type="text" spellcheck="false" autocomplete="off" placeholder="Вставь адрес кошелька" style="width:100%;font-family:monospace;font-size:.82rem;"></div>
-                <div id="depositTokenConfig" style="display:none;grid-column:span 2;grid-template-columns:minmax(0,2fr) minmax(100px,1fr);gap:9px;"><div class="form-group" style="margin:0;"><label for="depositWalletTokenAddress">Jetton master-контракт (TON)</label><input id="depositWalletTokenAddress" type="text" spellcheck="false" autocomplete="off" placeholder="EQ… / UQ… / 0:…" style="width:100%;font-family:monospace;font-size:.82rem;"></div><div class="form-group" style="margin:0;"><label for="depositWalletDecimals">Decimals</label><input id="depositWalletDecimals" type="number" min="0" max="18" step="1" value="6" style="width:100%;"></div></div>
+                <div id="depositTokenConfig" style="display:none;grid-column:span 2;grid-template-columns:minmax(0,2fr) minmax(100px,1fr);gap:9px;"><div class="form-group" style="margin:0;"><label for="depositWalletTokenAddress">Jetton master-контракт (сеть GRAM)</label><input id="depositWalletTokenAddress" type="text" spellcheck="false" autocomplete="off" placeholder="EQ… / UQ… / 0:…" style="width:100%;font-family:monospace;font-size:.82rem;"></div><div class="form-group" style="margin:0;"><label for="depositWalletDecimals">Decimals</label><input id="depositWalletDecimals" type="number" min="0" max="18" step="1" value="6" style="width:100%;"></div></div>
               </div>
               <div style="display:flex;gap:9px;flex-wrap:wrap;margin-top:10px;">
                 <button type="button" id="addDepositWalletBtn" class="btn btn-outline">Добавить адрес</button>
@@ -363,7 +363,7 @@
             <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:8px;margin-top:12px;">
               <div><label for="adminDepositPeriod">Период</label><select id="adminDepositPeriod" style="width:100%;padding:8px;background:rgba(255,255,255,.06);color:var(--text);border:1px solid var(--border);border-radius:8px;"><option value="all">За всё время</option><option value="today">Сегодня</option><option value="yesterday">Вчера</option><option value="week">На этой неделе</option><option value="month">За месяц</option></select></div>
               <div><label for="adminDepositState">Статус (можно несколько)</label><select id="adminDepositState" multiple size="2" style="width:100%;padding:8px;background:rgba(255,255,255,.06);color:var(--text);border:1px solid var(--border);border-radius:8px;"><option value="successful">Успешные</option><option value="processing">В обработке</option><option value="rejected">Отклонённые</option></select></div>
-              <div><label for="adminDepositNetwork">Сеть (можно несколько)</label><select id="adminDepositNetwork" multiple size="3" style="width:100%;padding:8px;background:rgba(255,255,255,.06);color:var(--text);border:1px solid var(--border);border-radius:8px;"><option value="TON">TON</option><option value="SOL">Solana</option><option value="TRX">TRON</option><option value="ETH">Ethereum</option><option value="BNB">BNB Smart Chain</option><option value="BASE">Base</option></select></div>
+              <div><label for="adminDepositNetwork">Сеть (можно несколько)</label><select id="adminDepositNetwork" multiple size="3" style="width:100%;padding:8px;background:rgba(255,255,255,.06);color:var(--text);border:1px solid var(--border);border-radius:8px;"><option value="TON">GRAM</option><option value="SOL">Solana</option><option value="TRX">TRON</option><option value="ETH">Ethereum</option><option value="BNB">BNB Smart Chain</option><option value="BASE">Base</option></select></div>
             </div>
             <div id="adminDepositsStatus" role="status" style="margin-top:12px;color:var(--text-muted);font-size:.9rem;">История ещё не загружена.</div>
             <div class="admin-table-wrap" style="margin-top:12px;">
@@ -410,7 +410,7 @@
                   <input type="number" id="productPrice" required min="0" step="1" placeholder="1500">
                 </div>
                 <div class="form-group">
-                  <label>Цена (TON)</label>
+                  <label>Цена (GRAM)</label>
                   <input type="number" id="productPriceTon" min="0" step="0.01" placeholder="например 2.5">
                 </div>
               </div>
@@ -441,7 +441,7 @@
                   <label class="crypto-network-choice"><input type="checkbox" name="cryptoNetwork" value="ETH"> Ethereum (ETH)</label>
                   <label class="crypto-network-choice"><input type="checkbox" name="cryptoNetwork" value="BNB"> BNB Smart Chain (BNB)</label>
                   <label class="crypto-network-choice"><input type="checkbox" name="cryptoNetwork" value="TRX"> TRON (TRX)</label>
-                  <label class="crypto-network-choice"><input type="checkbox" name="cryptoNetwork" value="TON"> TON</label>
+                  <label class="crypto-network-choice"><input type="checkbox" name="cryptoNetwork" value="TON"> GRAM</label>
                   <label class="crypto-network-choice"><input type="checkbox" name="cryptoNetwork" value="BASE"> Base</label>
                 </div>
                 <p class="form-hint" style="margin:8px 0 0;">Покупатель сможет выбрать только отмеченные сети. Адрес будет проверяться по формату выбранной сети.</p>
@@ -449,7 +449,7 @@
 <div id="cryptoExchangeSettings" style="display:none;padding:14px;margin-bottom:14px;border:1px solid var(--border);border-radius:10px;background:rgba(255,255,255,0.03);">
   <label style="display:flex;align-items:center;gap:8px;margin-bottom:12px;">
     <input type="checkbox" id="exchangeEnabled">
-    <strong>Включить калькулятор обмена TON ↔ USDT</strong>
+    <strong>Включить калькулятор обмена GRAM ↔ USDT</strong>
   </label>
 
   <div class="form-row">
@@ -458,16 +458,16 @@
       <input type="number" id="exchangeMinUsd" min="1" step="1" value="500">
     </div>
     <div class="form-group">
-      <label>Базовая оплата TON</label>
+      <label>Базовая оплата GRAM</label>
       <input type="number" id="exchangeBaseTon" min="0" step="0.01" value="2.5">
     </div>
     <div class="form-group">
-      <label>TON за каждый 1 USDT</label>
+      <label>GRAM за каждый 1 USDT</label>
       <input type="number" id="exchangeRateTon" min="0.000001" step="0.000001" value="0.005">
     </div>
   </div>
 
-  <p class="form-hint">Формула: базовая оплата TON + сумма USDT × курс TON. Настройки сохраняются отдельно для каждого объявления.</p>
+  <p class="form-hint">Формула: базовая оплата GRAM + сумма USDT × курс GRAM. Настройки сохраняются отдельно для каждого объявления.</p>
 </div>
               <div class="form-group">
                 <label>Описание</label>
@@ -501,7 +501,7 @@
           <div class="admin-table-wrap glass" style="margin-bottom:20px;">
             <h3 style="margin:0 0 12px;">Заказы покупателей</h3>
             <p style="color:var(--text-muted);font-size:0.9rem;margin-bottom:12px;">Здесь появляются заявки на Stars, Premium и обычные товары, а также крипто-заказы с оплатой TON. Все записи сохраняются в общей базе сервера.</p>
-            <p style="color:#f5d9a0;font-size:0.85rem;margin:-4px 0 12px;">Статус «Оплачен» устанавливается сервером после проверки точной суммы и уникального MEMO через TON API.</p>
+            <p style="color:#f5d9a0;font-size:0.85rem;margin:-4px 0 12px;">Статус «Оплачен» устанавливается сервером после проверки точной суммы и уникального MEMO через API сети GRAM.</p>
             <table class="admin-table">
               <thead>
                 <tr>
