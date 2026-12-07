@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { Address, beginCell } = require('@ton/core');
-const { verifyNativeGramTrace, decodeTonTextComment, decodeJettonTransferNotification, decodeTonStackAddress, verifyJettonNotificationTrace, traceHasMessagePath, verifySolanaTransaction, decodeBase58Utf8, decimalToAtomic } = require('./ton-raw-deposit-verifier');
+const { verifyNativeGramTrace, decodeTonTextComment, decodeJettonTransferNotification, decodeTonStackAddress, verifyJettonNotificationTrace, traceHasMessagePath, verifySolanaTransaction, verifyEvmTransaction, decodeBase58Utf8, decimalToAtomic } = require('./ton-raw-deposit-verifier');
 
 const senderAddress = '0:' + '1'.repeat(64);
 const recipientAddress = '0:' + '2'.repeat(64);
@@ -121,6 +121,83 @@ function encodeBase58(bytes) {
   return encoded || '1';
 }
 const solanaSignature = encodeBase58(Buffer.alloc(64, 1));
+const evmHash = 'ab'.repeat(32);
+const evmOwner = '0x' + '1'.repeat(40);
+const evmToken = '0x' + '2'.repeat(40);
+const evmBlockHash = '0x' + '3'.repeat(64);
+const evmTransferTopic = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
+
+function evmFixture(asset = 'ETH') {
+  const deposit = {
+    network: 'ETH', asset, wallet_address: evmOwner, tx_hash: evmHash,
+    amount: asset === 'ETH' ? '1' : '2.5',
+    payment_amount: asset === 'ETH' ? '1' : '2.5',
+    created_at: 1700000000000,
+    ...(asset === 'ETH' ? {} : { token_address: evmToken, asset_decimals: 6 })
+  };
+  const transaction = {
+    hash: '0x' + evmHash,
+    to: asset === 'ETH' ? evmOwner : evmToken,
+    input: asset === 'ETH' ? '0x' : '0xa9059cbb',
+    value: asset === 'ETH' ? '0xde0b6b3a7640000' : '0x0',
+    blockNumber: '0x100',
+    blockHash: evmBlockHash
+  };
+  const receipt = {
+    transactionHash: '0x' + evmHash,
+    blockNumber: '0x100',
+    blockHash: evmBlockHash,
+    status: '0x1',
+    logs: asset === 'ETH' ? [] : [{
+      address: evmToken,
+      removed: false,
+      topics: [
+        evmTransferTopic,
+        '0x' + '0'.repeat(24) + '4'.repeat(40),
+        '0x' + '0'.repeat(24) + evmOwner.slice(2)
+      ],
+      data: '0x' + (2500000n).toString(16).padStart(64, '0')
+    }]
+  };
+  return {
+    deposit,
+    data: {
+      chainId: '0x1',
+      transaction,
+      receipt,
+      latestBlock: '0x140',
+      block: { number: '0x100', hash: evmBlockHash, timestamp: '0x6553f101' }
+    }
+  };
+}
+
+test('verifies a finalized native ETH transfer with exact chain, destination, amount and confirmations', () => {
+  const fixture = evmFixture('ETH');
+  const result = verifyEvmTransaction(fixture.data, fixture.deposit);
+  assert.equal(result.verified, true, JSON.stringify(result));
+  assert.equal(result.amountAtomic, '1000000000000000000');
+});
+
+test('verifies an ERC-20 transfer by contract, recipient topic and exact raw amount', () => {
+  const fixture = evmFixture('USDT');
+  const result = verifyEvmTransaction(fixture.data, fixture.deposit);
+  assert.equal(result.verified, true, JSON.stringify(result));
+  assert.equal(result.amountAtomic, '2500000');
+});
+
+test('rejects EVM transactions on the wrong chain, with too few confirmations or wrong token recipient', () => {
+  const wrongChain = evmFixture('ETH');
+  wrongChain.data.chainId = '0x38';
+  assert.equal(verifyEvmTransaction(wrongChain.data, wrongChain.deposit).verified, false);
+  const shallow = evmFixture('ETH');
+  shallow.data.latestBlock = '0x105';
+  assert.equal(verifyEvmTransaction(shallow.data, shallow.deposit).verified, false);
+  const wrongRecipient = evmFixture('USDT');
+  wrongRecipient.data.receipt.logs[0].topics[2] = '0x' + '0'.repeat(64);
+  assert.equal(verifyEvmTransaction(wrongRecipient.data, wrongRecipient.deposit).verified, false);
+});
+
+
 const solanaOwner = 'Vote111111111111111111111111111111111111111';
 const solanaTokenAccount = '11111111111111111111111111111111';
 const solanaUsdcMint = 'EPjFWdd5AufqSSqeM2q1NzybapC8G4wEGGkZwyTDt1v';
