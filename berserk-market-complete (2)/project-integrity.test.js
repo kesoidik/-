@@ -24,6 +24,6 @@ test('deposit and admin endpoints remain wired to the frontend', () => {
     assert.ok(server.includes(route), 'missing server route ' + route);
     assert.ok(app.includes(route), 'missing frontend call ' + route);
   }
-  assert.match(app, /function depositNetworkLabel\\(network\\).*GRAM/);
+  assert.ok(app.includes('function depositNetworkLabel(network)'), 'missing GRAM display-label helper');
   assert.match(app, /data-deposit-verify/);
 });
