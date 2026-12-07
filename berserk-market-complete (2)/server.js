@@ -958,6 +958,100 @@ function getDepositWallets() {
     return Array.isArray(wallets) ? wallets : [];
   } catch { return []; }
 }
+function canonicalTonAddress(value) {
+  const raw = String(value || '').trim();
+  const rawMatch = raw.match(/^(-?\\d+):([a-f0-9]{64})$/i);
+  if (rawMatch) return Number(rawMatch[1]) + ':' + rawMatch[2].toLowerCase();
+  const encoded = raw.replace(/-/g, '+').replace(/_/g, '/');
+  if (!/^[A-Za-z0-9+/]{48}$/.test(encoded)) return null;
+  let bytes;
+  try { bytes = Buffer.from(encoded, 'base64'); } catch { return null; }
+  if (bytes.length !== 36) return null;
+  let crc = 0;
+  for (const byte of bytes.subarray(0, 34)) {
+    crc ^= byte << 8;
+    for (let bit = 0; bit < 8; bit++) crc = (crc & 0x8000) ? ((crc << 1) ^ 0x1021) & 0xffff : (crc << 1) & 0xffff;
+  }
+  if (bytes[34] !== (crc >> 8) || bytes[35] !== (crc & 0xff)) return null;
+  const workchain = bytes[1] > 127 ? bytes[1] - 256 : bytes[1];
+  return workchain + ':' + bytes.subarray(2, 34).toString('hex');
+}
+async function verifyTonNativeDeposit(depositId, userId) {
+  const deposit = db.prepare(`SELECT id,user_id,network,asset,wallet_address,amount,payment_amount,memo,status,tx_hash,created_at
+    FROM deposit_requests WHERE id=? AND user_id=?`).get(depositId, userId);
+  if (!deposit) throw Object.assign(new Error('Заявка не найдена'), { status: 404 });
+  if (deposit.status === 'verified') return { verified: true, credited: true, status: 'verified' };
+  if (deposit.status !== 'pending_verification' || !deposit.tx_hash) {
+    throw Object.assign(new Error('Заявка ещё не ожидает проверки транзакции'), { status: 409 });
+  }
+  // This first verifier intentionally supports only native TON. Jettons and other chains
+  // remain pending until their exact token contract/mint and provider-specific checks exist.
+  if (deposit.network !== 'TON' || deposit.asset !== 'TON') {
+    return { verified: false, credited: false, status: 'pending_verification', message: 'Автопроверка для этой пары сети и актива ещё не подключена.' };
+  }
+  const expectedAddress = canonicalTonAddress(deposit.wallet_address);
+  if (!expectedAddress || !deposit.memo) {
+    return { verified: false, credited: false, status: 'pending_verification', message: 'Для этой заявки не хватает проверяемых данных TON.' };
+  }
+  const endpoint = `https://tonapi.io/v2/blockchain/accounts/${encodeURIComponent(deposit.wallet_address)}/transactions?limit=100`;
+  const response = await fetch(endpoint, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(12000) });
+  if (!response.ok) throw Object.assign(new Error(`Провайдер TON вернул HTTP ${response.status}`), { status: 502 });
+  const payload = await response.json();
+  const transactions = Array.isArray(payload.transactions) ? payload.transactions : (Array.isArray(payload) ? payload : []);
+  const expectedAmount = decimalAmountToAtomic(String(deposit.payment_amount || deposit.amount), 9);
+  const minTime = Math.floor(Number(deposit.created_at) / 1000) - 60;
+  let matched = null;
+  for (const tx of transactions) {
+    const inMsg = tx.in_msg || tx.inMsg;
+    if (!inMsg || tx.success !== true || tx.aborted === true || inMsg.bounced === true) continue;
+    if (Number(tx.utime || tx.now || 0) < minTime) continue;
+    let candidateHash;
+    try { candidateHash = normalizeDepositTxHash('TON', tx.hash || tx.transaction_id?.hash); } catch { continue; }
+    if (candidateHash !== deposit.tx_hash) continue;
+    if (canonicalTonAddress(inMsg.destination || '') !== expectedAddress) continue;
+    let value;
+    try { value = BigInt(inMsg.value || inMsg.amount || '0'); } catch { continue; }
+    if (value !== expectedAmount) continue;
+    if (String(extractComment(inMsg) || '').trim() !== String(deposit.memo).trim()) continue;
+    matched = tx;
+    break;
+  }
+  if (!matched) {
+    return { verified: false, credited: false, status: 'pending_verification', message: 'Транзакция пока не найдена или её данные не совпали. Зачисления нет; можно повторить проверку позже.' };
+  }
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    const current = db.prepare('SELECT status,tx_hash,payment_amount,amount FROM deposit_requests WHERE id=? AND user_id=?').get(deposit.id, userId);
+    if (!current) throw new Error('Deposit disappeared during verification');
+    if (current.status === 'verified') {
+      db.exec('COMMIT;');
+      return { verified: true, credited: true, status: 'verified' };
+    }
+    if (current.status !== 'pending_verification' || current.tx_hash !== deposit.tx_hash) {
+      db.exec('ROLLBACK;');
+      return { verified: false, credited: false, status: current.status, message: 'Заявка изменилась во время проверки. Обновите историю.' };
+    }
+    const existingLedger = db.prepare("SELECT id FROM balance_ledger WHERE entry_type='deposit' AND reference_id=?").get(deposit.id);
+    if (existingLedger) throw new Error('Deposit ledger exists before verified status');
+    const amountAtomic = decimalAmountToAtomic(String(current.payment_amount || current.amount), 9);
+    const balance = db.prepare('SELECT amount_atomic FROM account_balances WHERE user_id=? AND asset=?').get(userId, 'TON');
+    const nextBalance = BigInt(balance?.amount_atomic || '0') + amountAtomic;
+    const now = Date.now();
+    db.prepare(`INSERT INTO balance_ledger(user_id,asset,amount_atomic,entry_type,reference_id,created_at)
+      VALUES(?,?,?,?,?,?)`).run(userId, 'TON', amountAtomic.toString(), 'deposit', deposit.id, now);
+    db.prepare(`INSERT INTO account_balances(user_id,asset,amount_atomic,updated_at) VALUES(?,?,?,?)
+      ON CONFLICT(user_id,asset) DO UPDATE SET amount_atomic=excluded.amount_atomic,updated_at=excluded.updated_at`)
+      .run(userId, 'TON', nextBalance.toString(), now);
+    const changed = db.prepare("UPDATE deposit_requests SET status='verified',verified_at=? WHERE id=? AND user_id=? AND status='pending_verification' AND tx_hash=?")
+      .run(now, deposit.id, userId, deposit.tx_hash);
+    if (Number(changed.changes) !== 1) throw new Error('Deposit status transition conflict');
+    db.exec('COMMIT;');
+    return { verified: true, credited: true, status: 'verified', creditedAmount: atomicToDecimal(amountAtomic, 9), asset: 'TON' };
+  } catch (error) {
+    try { db.exec('ROLLBACK;'); } catch {}
+    throw error;
+  }
+}
 function cleanDepositWallets(raw) {
   if (!Array.isArray(raw) || raw.length > 30) throw Object.assign(new Error('Добавьте не более 30 адресов'), { status: 400 });
   const seen = new Set();
@@ -1287,8 +1381,28 @@ async function routeApi(req, res, url) {
       throw error;
     }
     logSecurityEvent(req, user.id, 'deposit_tx_submitted', { depositId: deposit.id, network: deposit.network });
+    if (deposit.network === 'TON' && deposit.asset === 'TON') {
+      try {
+        const verification = await verifyTonNativeDeposit(deposit.id, user.id);
+        return sendJson(res, verification.verified ? 200 : 202, { ok: true, ...verification });
+      } catch (error) {
+        return sendJson(res, 202, { ok: true, status: 'pending_verification', credited: false,
+          message: 'Хэш сохранён, но проверить сеть сейчас не удалось. Зачисления пока нет; повторите проверку позже.' });
+      }
+    }
     return sendJson(res, 202, { ok: true, status: 'pending_verification', credited: false,
-      message: 'Хэш сохранён. Автоматическое зачисление отключено до подключения независимой проверки этой сети.' });
+      message: 'Хэш сохранён. Автопроверка этой сети и актива ещё не подключена; баланс не изменён.' });
+  }
+  const depositVerifyMatch = pathname.match(/^\\/api\\/deposits\\/([A-Za-z0-9-]+)\\/verify$/);
+  if (depositVerifyMatch && method === 'POST') {
+    requireAuth(user);
+    checkRateLimit(req, 'deposit-verify', 5, 60_000);
+    try {
+      const verification = await verifyTonNativeDeposit(depositVerifyMatch[1], user.id);
+      return sendJson(res, verification.verified ? 200 : 202, { ok: true, ...verification });
+    } catch (error) {
+      return sendJson(res, error.status || 502, { error: error.message || 'Не удалось проверить транзакцию' });
+    }
   }
 
   // BERSERK_EMAIL_CHANGE_V1: the current address remains active until the target mailbox proves ownership.
