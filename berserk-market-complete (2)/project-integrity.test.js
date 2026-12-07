@@ -12,7 +12,7 @@ test('server and browser application parse as JavaScript', () => {
 test('HTML loads frontend assets and has unique static IDs', () => {
   const html = read('index.html');
   assert.ok(html.includes('<html lang="ru">'));
-  assert.ok(html.includes('src="app.js?v=20261207-audit-fixes"'), 'frontend script cache version must match current release');
+  assert.ok(html.includes('src="app.js?v=20261207-short-copy-six-blocks"'), 'frontend script cache version must match current release');
   assert.ok(html.includes('href="style.css'));
   const ids = [...html.matchAll(/id="([^"]+)"/g)].map(match => match[1]);
   for (const id of ['depositAssetSelect','depositNetworkSelect','accountDepositBalances','cryptoExchangeSettings']) assert.ok(ids.includes(id), 'missing HTML id ' + id);
@@ -32,4 +32,107 @@ test('deposit and admin endpoints remain wired to the frontend', () => {
   assert.ok(server.includes('Buffer.concat(chunks).toString(\'utf8\')'), 'request readers must decode complete UTF-8 buffers');
   assert.ok(server.includes('BEGIN IMMEDIATE'), 'deposit allocation must be serialized');
   assert.match(app, /data-deposit-verify/);
+});
+
+
+test('deposit creation, hash submission and verification do not ask for password or 2FA', () => {
+  const server = read('server.js');
+  const app = read('app.js');
+  const start = server.indexOf('// BERSERK_DEPOSITS_V2:');
+  const end = server.indexOf('// BERSERK_EMAIL_CHANGE_V1:', start);
+  assert.ok(start >= 0 && end > start, 'deposit handlers must remain isolated');
+  const handlers = server.slice(start, end);
+  assert.ok(!handlers.includes('consumeTotpOrRecoveryCode'), 'deposit flows must not require TOTP');
+  assert.ok(!handlers.includes('verifyPassword('), 'deposit flows must not request the account password');
+  assert.match(server, /const rootPasskeyCount = rootSession && mutatingMethod[\\s\\S]*?COUNT\\(\\*\\).*?passkeys[\\s\\S]*?: 0;/,
+    'root WebAuthn must depend on actually registered passkeys');
+  assert.match(server, /if \\(!passkeys\\.length\\) return sendJson\\(res, 200, \\{ required: false \\}\\);/,
+    'the server must report that WebAuthn is optional when no key is registered');
+  assert.ok(app.includes('if (challengeData.required === false) return null;'),
+    'the browser must skip WebAuthn when no key is registered');
+  assert.ok(app.includes('if (proof) headers[\\'X-BM-Passkey-Proof\\']'),
+    'the browser must send passkey proof only when required');
+});
+
+test('native GRAM is separate from the TON network and legacy TON balance', () => {
+  const server = read('server.js');
+  const app = read('app.js');
+  const html = read('index.html');
+  assert.ok(server.includes("const DEPOSIT_ASSETS = ['USDT', 'USDC', 'GRAM', 'TON', 'SOL', 'ETH', 'BNB', 'TRX'];"));
+  assert.ok(server.includes("const creditedAsset = deposit.asset === 'GRAM' ? 'GRAM' : 'TON';"),
+    'native GRAM deposits must credit GRAM and legacy TON deposits must remain TON');
+  assert.ok(app.includes('function depositNetworkLabel(network) { return network; }'));
+  assert.ok(app.includes('function depositAssetLabel(asset) { return asset; }'));
+  assert.ok(app.includes("GRAM: 'GRAM', TON: 'TON'"), 'balance labels must distinguish GRAM and TON');
+  assert.ok(html.includes('value="GRAM">GRAM (нативный)</option>'));
+  assert.ok(html.includes('value="TON">TON</option>'), 'TON is the network name, not the native asset label');
+});
+
+test('stablecoin deposit pairs are restricted to official token contracts and decimals', () => {
+  const server = read('server.js');
+  const app = read('app.js');
+  const contracts = [
+    "'TON:USDT': { address: 'EQCxE6mUtQJKFnGfaROTKOt1lZbDiiX1kCixRv7Nw2Id_sDs', decimals: 6 }",
+    "'SOL:USDT': { address: 'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB', decimals: 6 }",
+    "'SOL:USDC': { address: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', decimals: 6 }",
+    "'TRX:USDT': { address: 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t', decimals: 6 }",
+    "'ETH:USDT': { address: '0xdac17f958d2ee523a2206206994597c13d831ec7', decimals: 6 }",
+    "'ETH:USDC': { address: '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48', decimals: 6 }",
+    "'BASE:USDC': { address: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913', decimals: 6 }"
+  ];
+  for (const contract of contracts) {
+    assert.ok(server.includes(contract), 'server is missing official token config: ' + contract);
+    assert.ok(app.includes(contract.replace('{ address:', '[').replace(', decimals: 6 }', ', 6]')),
+      'admin UI is missing matching official token config: ' + contract);
+  }
+  assert.ok(!server.includes("'BNB:USDT'"));
+  assert.ok(!server.includes("'BNB:USDC'"));
+  assert.ok(!server.includes("'BASE:USDT'"));
+  assert.ok(!server.includes("'TON:USDC'"));
+  assert.ok(server.includes('return tokenAddressValid && officialTokenConfigMatches(network, asset, wallet?.tokenAddress, wallet?.decimals);'));
+});
+
+test('native deposit wallets are validated with their recipient address for every supported network', () => {
+  const server = read('server.js');
+  const start = server.indexOf('function cleanDepositWallets(raw) {');
+  const end = server.indexOf('\\nfunction randomOrderId()', start);
+  assert.ok(start >= 0 && end > start, 'cleanDepositWallets must be available for regression testing');
+  const source = server.slice(start, end).trim();
+  const calls = [];
+  const cleanDepositWallets = new vm.Script('(' + source + ')', { filename: 'cleanDepositWallets' })
+    .runInNewContext({
+      DEPOSIT_NETWORKS: ['SOL', 'ETH', 'BNB', 'TRX', 'TON', 'BASE'],
+      DEPOSIT_ASSETS: ['USDT', 'USDC', 'GRAM', 'TON', 'SOL', 'ETH', 'BNB', 'TRX'],
+      validateWallet: (address, network) => address === 'wallet-' + network,
+      isValidDepositWalletConfig: (network, asset, wallet) => {
+        assert.equal(wallet.address, 'wallet-' + network, 'recipient address missing for ' + network + ':' + asset);
+        calls.push(network + ':' + asset);
+        return true;
+      }
+    });
+  const pairs = [
+    ['TON', 'GRAM'], ['TON', 'TON'], ['SOL', 'SOL'], ['TRX', 'TRX'],
+    ['ETH', 'ETH'], ['BNB', 'BNB'], ['BASE', 'ETH']
+  ];
+  const cleaned = cleanDepositWallets(pairs.map(([network, asset]) => ({
+    network, asset, address: 'wallet-' + network
+  })));
+  assert.equal(cleaned.length, pairs.length);
+  assert.deepEqual(calls, pairs.map(([network, asset]) => network + ':' + asset));
+});
+
+test('2FA input fields and passkey recovery stay optional when 2FA is disabled', () => {
+  const html = read('index.html');
+  const app = read('app.js');
+  const server = read('server.js');
+  for (const id of ['accountEmailChangeTotp','accountPasswordTotp','accountLoginLockTotpCode','sessionRenewalTotpCode']) {
+    const field = html.match(new RegExp('<input[^>]*id="' + id + '"[^>]*>'));
+    assert.ok(field, 'missing optional 2FA field ' + id);
+    assert.match(field[0], /data-totp-optional/);
+    assert.match(field[0], /hidden/);
+  }
+  assert.ok(app.includes('function renderOptionalTotpInputs(enabled)'), 'optional fields must follow actual 2FA state');
+  assert.match(app, /if \\(currentStatus\\.totpEnabled\\) \\{[\\s\\S]*?Введите код 2FA/);
+  assert.match(server, /if \\(Number\\(account\\.totp_enabled\\) === 1 && !consumeTotpOrRecoveryCode/);
+  assert.ok(!server.includes('Для безопасного восстановления сначала должна быть включена двухфакторная аутентификация'));
 });
