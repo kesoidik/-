@@ -1,0 +1,34 @@
+name: Berserk Market checks
+
+on:
+  push:
+    branches:
+      - fix/optional-security-gram-asset-20261207
+  pull_request:
+    branches:
+      - berserk-market-six-blocks
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: "berserk-market-complete (2)"
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22.16.0"
+      - name: Install dependencies
+        run: npm install --ignore-scripts --no-audit --no-fund
+      - name: Check server syntax
+        run: node --check server.js
+      - name: Check browser app syntax
+        run: node --check app.js
+      - name: Run project tests
+        run: npm test

@@ -974,15 +974,30 @@ function getTonAddress() {
   return db.prepare('SELECT value FROM settings WHERE key=?').get('tonAddress')?.value || DEFAULT_TON_ADDRESS;
 }
 const DEPOSIT_NETWORKS = ['SOL', 'ETH', 'BNB', 'TRX', 'TON', 'BASE'];
-const DEPOSIT_ASSETS = ['USDT', 'USDC', 'TON', 'SOL', 'ETH', 'BNB', 'TRX'];
+const DEPOSIT_ASSETS = ['USDT', 'USDC', 'GRAM', 'TON', 'SOL', 'ETH', 'BNB', 'TRX'];
+const OFFICIAL_TOKEN_CONTRACTS = Object.freeze({
+  'TON:USDT': { address: 'EQCxE6mUtQJKFnGfaROTKOt1lZbDiiX1kCixRv7Nw2Id_sDs', decimals: 6 },
+  'SOL:USDT': { address: 'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB', decimals: 6 },
+  'SOL:USDC': { address: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', decimals: 6 },
+  'TRX:USDT': { address: 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t', decimals: 6 },
+  'ETH:USDT': { address: '0xdac17f958d2ee523a2206206994597c13d831ec7', decimals: 6 },
+  'ETH:USDC': { address: '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48', decimals: 6 },
+  'BASE:USDC': { address: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913', decimals: 6 }
+});
+function officialTokenConfigMatches(network, asset, address, decimals) {
+  const expected = OFFICIAL_TOKEN_CONTRACTS[network + ':' + asset];
+  if (!expected || Number(decimals) !== expected.decimals) return false;
+  const actual = String(address || '').trim();
+  if (network === 'TON') return canonicalTonAddress(actual) === canonicalTonAddress(expected.address);
+  if (network === 'TRX') return tronBase58ToHex(actual) === tronBase58ToHex(expected.address);
+  if (network === 'SOL') return actual === expected.address;
+  return actual.toLowerCase() === expected.address.toLowerCase();
+}
 function depositAssetDecimals(network, asset) {
-  if (asset === 'TON' || asset === 'SOL') return 9;
+  if ((network === 'TON' && (asset === 'GRAM' || asset === 'TON')) || asset === 'SOL') return 9;
   if (asset === 'ETH' || asset === 'BNB') return 18;
   if (asset === 'TRX') return 6;
-  if (asset === 'USDT' || asset === 'USDC') {
-    // Common deployed token precisions by network. The verifier must still validate the configured token contract/mint.
-    return network === 'BNB' ? 18 : 6;
-  }
+  if (asset === 'USDT' || asset === 'USDC') return OFFICIAL_TOKEN_CONTRACTS[network + ':' + asset]?.decimals ?? (() => { throw Object.assign(new Error('Этот токен официально не поддерживается в выбранной сети'), { status: 400 }); })();
   throw Object.assign(new Error('Точность этого актива пока не настроена'), { status: 400 });
 }
 function decimalAmountToAtomic(value, decimals) {
@@ -1039,7 +1054,7 @@ function normalizeDepositTxHash(network, rawValue) {
 }
 function getDepositWallets() {
   const raw = db.prepare('SELECT value FROM settings WHERE key=?').get('depositWallets')?.value;
-  if (!raw) return [{ network: 'TON', asset: 'TON', address: getTonAddress(), enabled: true }];
+  if (!raw) return [{ network: 'TON', asset: 'GRAM', address: getTonAddress(), enabled: true }];
   try {
     const wallets = JSON.parse(raw);
     return Array.isArray(wallets) ? wallets : [];
@@ -1506,7 +1521,7 @@ async function verifyTonNativeDeposit(depositId, userId) {
   if (deposit.status !== 'pending_verification' || !deposit.tx_hash) {
     throw Object.assign(new Error('Заявка ещё не ожидает проверки транзакции'), { status: 409 });
   }
-  if (deposit.network !== 'TON' || deposit.asset !== 'TON') {
+  if (deposit.network !== 'TON' || !['GRAM','TON'].includes(deposit.asset)) {
     return { verified: false, credited: false, status: 'pending_verification', message: 'Автопроверка для этой пары сети и актива ещё не подключена.' };
   }
 
@@ -1550,14 +1565,15 @@ async function verifyTonNativeDeposit(depositId, userId) {
     if (existingLedger) throw new Error('Deposit ledger exists before verified status');
     const amountAtomic = decimalAmountToAtomic(String(current.payment_amount || current.amount), 9);
     const balanceAtomic = canonicalBalanceAtomic(amountAtomic, 9);
-    const balance = db.prepare('SELECT amount_atomic FROM account_balances WHERE user_id=? AND asset=?').get(userId, 'TON');
+    const creditedAsset = deposit.asset === 'GRAM' ? 'GRAM' : 'TON';
+    const balance = db.prepare('SELECT amount_atomic FROM account_balances WHERE user_id=? AND asset=?').get(userId, creditedAsset);
     const nextBalance = BigInt(balance?.amount_atomic || '0') + balanceAtomic;
     const now = Date.now();
     db.prepare(`INSERT INTO balance_ledger(user_id,asset,amount_atomic,entry_type,reference_id,amount_decimals,created_at)
-      VALUES(?,?,?,?,?,?,?)`).run(userId, 'TON', amountAtomic.toString(), 'deposit', deposit.id, 9, now);
+      VALUES(?,?,?,?,?,?,?)`).run(userId, creditedAsset, amountAtomic.toString(), 'deposit', deposit.id, 9, now);
     db.prepare(`INSERT INTO account_balances(user_id,asset,amount_atomic,updated_at) VALUES(?,?,?,?)
       ON CONFLICT(user_id,asset) DO UPDATE SET amount_atomic=excluded.amount_atomic,updated_at=excluded.updated_at`)
-      .run(userId, 'TON', nextBalance.toString(), now);
+      .run(userId, creditedAsset, nextBalance.toString(), now);
     const changed = db.prepare("UPDATE deposit_requests SET status='verified',verified_at=? WHERE id=? AND user_id=? AND status='pending_verification' AND tx_hash=?")
       .run(now, deposit.id, userId, deposit.tx_hash);
     if (Number(changed.changes) !== 1) throw new Error('Deposit status transition conflict');
@@ -1567,7 +1583,7 @@ async function verifyTonNativeDeposit(depositId, userId) {
       credited: true,
       status: 'verified',
       creditedAmount: atomicToDecimal(amountAtomic, 9),
-      asset: 'TON',
+      asset: creditedAsset,
       senderTransactionHash: rawCheck.senderTransactionHash,
       recipientTransactionHash: rawCheck.recipientTransactionHash
     };
@@ -1577,20 +1593,20 @@ async function verifyTonNativeDeposit(depositId, userId) {
   }
 }
 function isValidDepositWalletConfig(network, asset, wallet) {
-  const nativeAsset = { TON: 'TON', SOL: 'SOL', ETH: 'ETH', BNB: 'BNB', BASE: 'ETH', TRX: 'TRX' }[network];
+  const nativeAsset = { TON: asset === 'GRAM' || asset === 'TON' ? asset : null, SOL: 'SOL', ETH: 'ETH', BNB: 'BNB', BASE: 'ETH', TRX: 'TRX' }[network];
   const recipientValid = network === 'TON'
     ? !!canonicalTonAddress(wallet?.address || '')
     : network === 'TRX' ? !!tronBase58ToHex(wallet?.address || '')
       : validateWallet(wallet?.address || '', network);
   if (!recipientValid) return false;
+  if (asset === 'GRAM') return network === 'TON' && Number(wallet?.decimals ?? 9) === 9 && !wallet?.tokenAddress;
   if (['USDT','USDC'].includes(asset)) {
     const tokenAddressValid = network === 'TON'
       ? !!canonicalTonAddress(wallet?.tokenAddress || '')
       : network === 'TRX' ? !!tronBase58ToHex(wallet?.tokenAddress || '')
         : validateWallet(wallet?.tokenAddress || '', network);
     const decimals = wallet?.decimals;
-    return tokenAddressValid && decimals !== undefined && decimals !== null && decimals !== ''
-      && Number.isInteger(Number(decimals)) && Number(decimals) >= 0 && Number(decimals) <= 18;
+    return tokenAddressValid && officialTokenConfigMatches(network, asset, wallet?.tokenAddress, decimals);
   }
   return nativeAsset === asset;
 }
@@ -1607,11 +1623,11 @@ function cleanDepositWallets(raw) {
     if (!DEPOSIT_NETWORKS.includes(network)) throw Object.assign(new Error('Неизвестная сеть в адресе №' + (index + 1)), { status: 400 });
     if (!DEPOSIT_ASSETS.includes(asset)) throw Object.assign(new Error('Неизвестный актив в адресе №' + (index + 1)), { status: 400 });
     if (!validateWallet(address, network)) throw Object.assign(new Error('Некорректный адрес ' + network + ' в записи №' + (index + 1)), { status: 400 });
-    if (['USDT','USDC'].includes(asset) && !isValidDepositWalletConfig(network, asset, { address, tokenAddress, decimals: assetDecimals })) {
+    if (['GRAM','USDT','USDC'].includes(asset) && !isValidDepositWalletConfig(network, asset, { address, tokenAddress, decimals: assetDecimals })) {
       throw Object.assign(new Error('Для ' + network + ' укажите корректный token contract / mint и точную decimals (0–18) в записи №' + (index + 1)), { status: 400 });
     }
     if (['USDT','USDC'].includes(asset) && !['TON','SOL'].includes(network) && Number(assetDecimals) < 4) throw Object.assign(new Error('Для сети ' + network + ' без memo требуется минимум 4 знака после запятой у токена.'), { status: 400 });
-    if (!['USDT','USDC'].includes(asset) && !isValidDepositWalletConfig(network, asset, { tokenAddress, decimals: assetDecimals })) {
+    if (!['GRAM','USDT','USDC'].includes(asset) && !isValidDepositWalletConfig(network, asset, { address, tokenAddress, decimals: assetDecimals })) {
       throw Object.assign(new Error('Актив ' + asset + ' не поддерживается в сети ' + network), { status: 400 });
     }
     const key = network + ':' + asset;
@@ -1804,9 +1820,9 @@ async function routeApi(req, res, url) {
   const rootSession = Boolean(user && user.root_session_id && user.session_id === user.root_session_id);
   const mutatingMethod = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method);
   const passkeyBootstrapPaths = new Set(['/api/auth/logout', '/api/auth/passkeys/register-options', '/api/auth/passkeys/register-verify', '/api/auth/passkeys/recover', '/api/auth/security-notifications/read-all', '/api/auth/password-reset/request', '/api/auth/password-reset']);
-  if (rootSession && mutatingMethod && !passkeyBootstrapPaths.has(pathname)) {
-    const passkeyCount = Number(db.prepare('SELECT COUNT(*) AS count FROM passkeys WHERE user_id=?').get(user.id).count);
-    if (!passkeyCount) return sendJson(res, 428, { error: 'Для корневой сессии сначала зарегистрируйте ключ доступа Windows Hello или FIDO2 в разделе безопасности аккаунта.' });
+  const rootPasskeyCount = rootSession && mutatingMethod && !passkeyBootstrapPaths.has(pathname)
+    ? Number(db.prepare('SELECT COUNT(*) AS count FROM passkeys WHERE user_id=?').get(user.id).count) : 0;
+  if (rootPasskeyCount > 0) {
     let proof;
     try { proof = JSON.parse(String(req.headers['x-bm-passkey-proof'] || '')); } catch { proof = null; }
     if (!proof || typeof proof.requestId !== 'string' || !proof.response) {
@@ -1945,12 +1961,12 @@ async function routeApi(req, res, url) {
       throw error;
     }
     logSecurityEvent(req, user.id, 'deposit_tx_submitted', { depositId: deposit.id, network: deposit.network });
-    if ((deposit.network === 'TON' && ['TON','USDT','USDC'].includes(deposit.asset)) || (deposit.network === 'SOL' && ['SOL','USDT','USDC'].includes(deposit.asset)) || (['ETH','BNB','BASE'].includes(deposit.network) && ['ETH','BNB','USDT','USDC'].includes(deposit.asset)) || (deposit.network === 'TRX' && ['TRX','USDT','USDC'].includes(deposit.asset))) {
+    if ((deposit.network === 'TON' && ['TON','GRAM','USDT','USDC'].includes(deposit.asset)) || (deposit.network === 'SOL' && ['SOL','USDT','USDC'].includes(deposit.asset)) || (['ETH','BNB','BASE'].includes(deposit.network) && ['ETH','BNB','USDT','USDC'].includes(deposit.asset)) || (deposit.network === 'TRX' && ['TRX','USDT','USDC'].includes(deposit.asset))) {
       try {
         const verification = deposit.network === 'TRX' ? await verifyTronDeposit(deposit.id, user.id)
           : ['ETH','BNB','BASE'].includes(deposit.network) ? await verifyEvmDeposit(deposit.id, user.id)
             : deposit.network === 'SOL' ? await verifySolanaDeposit(deposit.id, user.id)
-              : deposit.asset === 'TON' ? await verifyTonNativeDeposit(deposit.id, user.id) : await verifyTonJettonDeposit(deposit.id, user.id);
+              : ['GRAM','TON'].includes(deposit.asset) ? await verifyTonNativeDeposit(deposit.id, user.id) : await verifyTonJettonDeposit(deposit.id, user.id);
         return sendJson(res, verification.verified ? 200 : 202, { ok: true, ...verification });
       } catch (error) {
         return sendJson(res, 202, { ok: true, status: 'pending_verification', credited: false,
@@ -1967,7 +1983,7 @@ async function routeApi(req, res, url) {
     try {
       const depositForVerify = db.prepare('SELECT network,asset FROM deposit_requests WHERE id=? AND user_id=?').get(depositVerifyMatch[1], user.id);
       if (!depositForVerify) return sendJson(res, 404, { error: 'Заявка не найдена' });
-      const verification = depositForVerify.network === 'TON' && depositForVerify.asset === 'TON'
+      const verification = depositForVerify.network === 'TON' && ['GRAM','TON'].includes(depositForVerify.asset)
         ? await verifyTonNativeDeposit(depositVerifyMatch[1], user.id)
         : depositForVerify.network === 'TON' && ['USDT','USDC'].includes(depositForVerify.asset)
           ? await verifyTonJettonDeposit(depositVerifyMatch[1], user.id)
@@ -2340,8 +2356,7 @@ async function routeApi(req, res, url) {
     const body = await readBody(req, 12_000);
     const account = db.prepare('SELECT email,password_hash,totp_enabled FROM users WHERE id=?').get(user.id);
     if (!account || !verifyPassword(String(body.password || ''), account.password_hash)) return sendJson(res, 401, { error: 'Введите правильный текущий пароль.' });
-    if (Number(account.totp_enabled) !== 1) return sendJson(res, 403, { error: 'Перед регистрацией ключа доступа включите двухфакторную аутентификацию.' });
-    if (!consumeTotpOrRecoveryCode(user.id, body.totpCode)) return sendJson(res, 401, { error: 'Введите действующий код 2FA или резервный код.' });
+    if (Number(account.totp_enabled) === 1 && !consumeTotpOrRecoveryCode(user.id, body.totpCode)) return sendJson(res, 401, { error: 'Введите действующий код 2FA или резервный код.' });
     const existing = db.prepare('SELECT credential_id,transports FROM passkeys WHERE user_id=?').all(user.id);
     const options = await generateRegistrationOptions({
       rpName: 'Berserk Market', rpID: WEBAUTHN_RP_ID,
@@ -2408,14 +2423,19 @@ async function routeApi(req, res, url) {
         db.exec('ROLLBACK');
         return sendJson(res, 401, { error: 'Неверный текущий пароль. Ключи доступа не изменены.' });
       }
-      if (Number(account.totp_enabled) !== 1) {
+      const existingPasskeyCount = Number(db.prepare('SELECT COUNT(*) AS count FROM passkeys WHERE user_id=?').get(user.id).count);
+      if (existingPasskeyCount === 0) {
         db.exec('ROLLBACK');
-        return sendJson(res, 403, { error: 'Для безопасного восстановления сначала должна быть включена двухфакторная аутентификация.' });
+        return sendJson(res, 409, { error: 'В аккаунте нет зарегистрированных ключей доступа для восстановления.' });
       }
-      recoveryResult = consumeTotpOrRecoveryCode(user.id, totpCode);
-      if (!recoveryResult) {
-        db.exec('ROLLBACK');
-        return sendJson(res, 401, { error: 'Неверный код 2FA или резервный код. Ключи доступа не изменены.' });
+      if (Number(account.totp_enabled) === 1) {
+        recoveryResult = consumeTotpOrRecoveryCode(user.id, totpCode);
+        if (!recoveryResult) {
+          db.exec('ROLLBACK');
+          return sendJson(res, 401, { error: 'Неверный код 2FA или резервный код. Ключи доступа не изменены.' });
+        }
+      } else {
+        recoveryResult = 'password';
       }
       const now = Date.now();
       db.prepare('UPDATE sessions SET revoked_at=? WHERE user_id=? AND id<>? AND revoked_at IS NULL')
@@ -2448,7 +2468,7 @@ async function routeApi(req, res, url) {
     const targetPath = String(url.searchParams.get('path') || '');
     if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(targetMethod) || !targetPath.startsWith('/api/') || targetPath === '/api/auth/root-proof/options' || passkeyBootstrapPaths.has(targetPath)) return sendJson(res, 400, { error: 'Некорректное защищённое действие.' });
     const passkeys = db.prepare('SELECT credential_id,transports FROM passkeys WHERE user_id=?').all(user.id);
-    if (!passkeys.length) return sendJson(res, 428, { error: 'Сначала зарегистрируйте ключ доступа Windows Hello или FIDO2.' });
+    if (!passkeys.length) return sendJson(res, 200, { required: false });
     const options = await generateAuthenticationOptions({ rpID: WEBAUTHN_RP_ID, allowCredentials: passkeys.map(item => ({ id: item.credential_id, transports: JSON.parse(item.transports || '[]') })), userVerification: 'required' });
     const requestId = crypto.randomUUID(); const now = Date.now();
     db.prepare('DELETE FROM webauthn_challenges WHERE expires_at<=?').run(now);

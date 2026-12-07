@@ -12,7 +12,7 @@ test('server and browser application parse as JavaScript', () => {
 test('HTML loads frontend assets and has unique static IDs', () => {
   const html = read('index.html');
   assert.ok(html.includes('<html lang="ru">'));
-  assert.ok(html.includes('src="app.js?v=20261207-audit-fixes"'), 'frontend script cache version must match current release');
+  assert.ok(html.includes('src="app.js?v=20261207-account-sections"'), 'frontend script cache version must match current release');
   assert.ok(html.includes('href="style.css'));
   const ids = [...html.matchAll(/id="([^"]+)"/g)].map(match => match[1]);
   for (const id of ['depositAssetSelect','depositNetworkSelect','accountDepositBalances','cryptoExchangeSettings']) assert.ok(ids.includes(id), 'missing HTML id ' + id);
@@ -32,4 +32,91 @@ test('deposit and admin endpoints remain wired to the frontend', () => {
   assert.ok(server.includes('Buffer.concat(chunks).toString(\'utf8\')'), 'request readers must decode complete UTF-8 buffers');
   assert.ok(server.includes('BEGIN IMMEDIATE'), 'deposit allocation must be serialized');
   assert.match(app, /data-deposit-verify/);
+});
+
+test('native deposit wallets are validated with their recipient address for every supported network', () => {
+  const server = read('server.js');
+  const start = server.indexOf('function cleanDepositWallets(raw) {');
+  const end = server.indexOf('\nfunction randomOrderId()', start);
+  assert.ok(start >= 0 && end > start, 'cleanDepositWallets must be available for regression testing');
+  const source = server.slice(start, end).trim();
+  const calls = [];
+  const cleanDepositWallets = new vm.Script('(' + source + ')', { filename: 'cleanDepositWallets' })
+    .runInNewContext({
+      DEPOSIT_NETWORKS: ['SOL', 'ETH', 'BNB', 'TRX', 'TON', 'BASE'],
+      DEPOSIT_ASSETS: ['USDT', 'USDC', 'GRAM', 'TON', 'SOL', 'ETH', 'BNB', 'TRX'],
+      validateWallet: (address, network) => address === 'wallet-' + network,
+      isValidDepositWalletConfig: (network, asset, wallet) => {
+        assert.equal(wallet.address, 'wallet-' + network,
+          'recipient address must be passed to isValidDepositWalletConfig for ' + network + ':' + asset);
+        calls.push(network + ':' + asset);
+        return true;
+      }
+    });
+  const pairs = [
+    ['TON', 'GRAM'], ['TON', 'TON'], ['SOL', 'SOL'], ['TRX', 'TRX'],
+    ['ETH', 'ETH'], ['BNB', 'BNB'], ['BASE', 'ETH']
+  ];
+  const cleaned = cleanDepositWallets(pairs.map(([network, asset]) => ({
+    network, asset, address: 'wallet-' + network
+  })));
+  assert.equal(cleaned.length, pairs.length);
+  assert.deepEqual(calls, pairs.map(([network, asset]) => network + ':' + asset));
+});
+
+test('account dashboard is organized into accessible independent sections', () => {
+  const html = read('index.html');
+  const app = read('app.js');
+  const expected = ['overview','deposits','profile','security','sessions','activity','orders'];
+  const panels = [...html.matchAll(/data-account-panel="([^"]+)"/g)].map(match => match[1]);
+  const nav = [...html.matchAll(/class="account-nav-button[^"]*" data-account-tab="([^"]+)"/g)].map(match => match[1]);
+  assert.deepEqual(panels, expected, 'account panels must remain in the agreed order');
+  assert.deepEqual(nav, expected, 'every account panel must have one sidebar navigation item');
+  assert.ok(html.includes('class="account-workspace"'), 'account layout must use the section workspace');
+  assert.ok(html.includes('class="account-sidebar"'), 'account sidebar must be present');
+  assert.ok(html.includes('data-account-tab="deposits"'), 'overview shortcuts must open their target section');
+  assert.ok(html.includes('id="accountSessionsPanel"'), 'sessions must have a separate panel');
+  assert.ok(html.includes('id="accountActivityPanel"'), 'security history must have a separate panel');
+  assert.ok(app.includes('function setAccountTab(tab)'), 'account tab switching handler must exist');
+  assert.ok(app.includes("setAccountTab(currentUser ? activeAccountTab : 'overview')"), 'account navigation must initialize on login');
+});
+
+test('disabled 2FA and unregistered passkeys never become mandatory for deposits', () => {
+  const server = read('server.js');
+  const app = read('app.js');
+  const depositStart = server.indexOf('// BERSERK_DEPOSITS_V2:');
+  const depositEnd = server.indexOf('// BERSERK_EMAIL_CHANGE_V1:', depositStart);
+  assert.ok(depositStart >= 0 && depositEnd > depositStart, 'deposit handlers must remain isolated');
+  const depositHandlers = server.slice(depositStart, depositEnd);
+  assert.ok(!depositHandlers.includes('consumeTotpOrRecoveryCode'), 'deposit creation, submission and verification must not require TOTP');
+
+  assert.match(server, /const rootPasskeyCount = rootSession && mutatingMethod[\s\S]*?COUNT\(\*\).*?passkeys[\s\S]*?: 0;/,
+    'root WebAuthn protection must be based on actually registered passkeys');
+  assert.match(server, /if \(rootPasskeyCount > 0\) \{[\s\S]*?требуется подтверждение Windows Hello или FIDO2/,
+    'root actions require WebAuthn only when a passkey exists');
+  assert.match(server, /if \(!passkeys\.length\) return sendJson\(res, 200, \{ required: false \}\);/,
+    'root proof options must explicitly report that passkey proof is not required when none are registered');
+  assert.ok(app.includes('if (challengeData.required === false) return null;'),
+    'the browser must skip WebAuthn when the server reports no registered passkey');
+  assert.ok(app.includes('if (proof) headers[\'X-BM-Passkey-Proof\']'),
+    'the browser must attach passkey proof only when a proof was actually requested');
+});
+
+test('2FA fields and passkey recovery request a code only when 2FA is enabled', () => {
+  const html = read('index.html');
+  const app = read('app.js');
+  const server = read('server.js');
+  for (const id of ['accountEmailChangeTotp','accountPasswordTotp','accountLoginLockTotpCode','sessionRenewalTotpCode']) {
+    const field = html.match(new RegExp('<input[^>]*id="' + id + '"[^>]*>'));
+    assert.ok(field, 'missing optional 2FA field ' + id);
+    assert.match(field[0], /data-totp-optional/);
+    assert.match(field[0], /hidden/);
+  }
+  assert.ok(app.includes('function renderOptionalTotpInputs(enabled)'), 'optional 2FA fields must follow the actual account setting');
+  assert.match(app, /if \(currentStatus\.totpEnabled\) \{[\s\S]*?Введите действующий код 2FA/,
+    'passkey recovery prompts for TOTP only when it is enabled');
+  assert.match(server, /if \(Number\(account\.totp_enabled\) === 1\) \{\s*recoveryResult = consumeTotpOrRecoveryCode\(user\.id, totpCode\);/,
+    'passkey recovery verifies TOTP only when enabled');
+  assert.ok(!server.includes('Для безопасного восстановления сначала должна быть включена двухфакторная аутентификация'),
+    'passkey recovery must remain available when TOTP is disabled');
 });
