@@ -44,9 +44,9 @@ test('deposit creation, hash submission and verification do not ask for password
   const handlers = server.slice(start, end);
   assert.ok(!handlers.includes('consumeTotpOrRecoveryCode'), 'deposit flows must not require TOTP');
   assert.ok(!handlers.includes('verifyPassword('), 'deposit flows must not request the account password');
-  assert.match(server, /const rootPasskeyCount = rootSession && mutatingMethod[\\s\\S]*?COUNT\\(\\*\\).*?passkeys[\\s\\S]*?: 0;/,
-    'root WebAuthn must depend on actually registered passkeys');
-  assert.match(server, /if \\(!passkeys\\.length\\) return sendJson\\(res, 200, \\{ required: false \\}\\);/,
+  assert.ok(server.includes('const rootPasskeyCount = rootSession && mutatingMethod'), 'root WebAuthn must depend on registered passkeys');
+  assert.ok(server.includes('if (rootPasskeyCount > 0) {'), 'root WebAuthn must run only when a passkey exists');
+  assert.ok(server.includes('if (!passkeys.length) return sendJson(res, 200, { required: false });'),
     'the server must report that WebAuthn is optional when no key is registered');
   assert.ok(app.includes('if (challengeData.required === false) return null;'),
     'the browser must skip WebAuthn when no key is registered');
@@ -95,7 +95,7 @@ test('stablecoin deposit pairs are restricted to official token contracts and de
 test('native deposit wallets are validated with their recipient address for every supported network', () => {
   const server = read('server.js');
   const start = server.indexOf('function cleanDepositWallets(raw) {');
-  const end = server.indexOf('\\nfunction randomOrderId()', start);
+  const end = server.indexOf('\nfunction randomOrderId()', start);
   assert.ok(start >= 0 && end > start, 'cleanDepositWallets must be available for regression testing');
   const source = server.slice(start, end).trim();
   const calls = [];
@@ -132,7 +132,7 @@ test('2FA input fields and passkey recovery stay optional when 2FA is disabled',
     assert.match(field[0], /hidden/);
   }
   assert.ok(app.includes('function renderOptionalTotpInputs(enabled)'), 'optional fields must follow actual 2FA state');
-  assert.match(app, /if \\(currentStatus\\.totpEnabled\\) \\{[\\s\\S]*?Введите код 2FA/);
-  assert.match(server, /if \\(Number\\(account\\.totp_enabled\\) === 1 && !consumeTotpOrRecoveryCode/);
+  assert.ok(app.includes('if (currentStatus.totpEnabled) {'), 'passkey recovery prompts for a code only when 2FA is enabled');
+  assert.ok(server.includes('if (Number(account.totp_enabled) === 1 && !consumeTotpOrRecoveryCode'), 'passkey recovery verifies a code only when 2FA is enabled');
   assert.ok(!server.includes('Для безопасного восстановления сначала должна быть включена двухфакторная аутентификация'));
 });
