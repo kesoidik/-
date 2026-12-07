@@ -913,8 +913,8 @@ function atomicToDecimal(value, decimals) {
   const fraction = (value % scale).toString().padStart(decimals, '0').replace(/0+$/, '');
   return fraction ? whole.toString() + '.' + fraction : whole.toString();
 }
-function createUniqueDepositPaymentAmount(network, asset, walletAddress, requestedAmount) {
-  const decimals = depositAssetDecimals(network, asset);
+function createUniqueDepositPaymentAmount(network, asset, walletAddress, requestedAmount, decimalsOverride = null) {
+  const decimals = Number.isInteger(decimalsOverride) && decimalsOverride >= 0 && decimalsOverride <= 18 ? decimalsOverride : depositAssetDecimals(network, asset);
   const baseAtomic = decimalAmountToAtomic(requestedAmount, decimals);
   // TON and Solana use a per-request memo; only networks without memo receive a random amount suffix.
   if (network === 'TON' || network === 'SOL') return atomicToDecimal(baseAtomic, decimals);
@@ -1418,7 +1418,7 @@ async function routeApi(req, res, url) {
     return sendJson(res, 200, { ok: true, dismissed: true });
   }
 
-  // BERSERK_DEPOSITS_V1: create requests and record tx hashes; crediting is disabled until a chain verifier approves them.
+  // BERSERK_DEPOSITS_V2: request creation, chain-specific verification, and atomic balance crediting.
   if (pathname === '/api/deposits' && method === 'GET') {
     requireAuth(user);
     checkRateLimit(req, 'deposits-list', 30, 60_000);
@@ -1457,7 +1457,7 @@ async function routeApi(req, res, url) {
     const wallet = getDepositWallets().find(item => item.enabled && item.network === network && item.asset === asset);
     if (!wallet) return sendJson(res, 400, { error: 'Пополнение этим активом в выбранной сети сейчас недоступно' });
     let paymentAmount;
-    try { paymentAmount = createUniqueDepositPaymentAmount(network, asset, wallet.address, amount); }
+    try { paymentAmount = createUniqueDepositPaymentAmount(network, asset, wallet.address, amount, wallet.decimals ?? null); }
     catch (error) { return sendJson(res, error.status || 400, { error: error.message || 'Не удалось рассчитать сумму к оплате' }); }
     const id = 'DEP-' + crypto.randomBytes(10).toString('hex').toUpperCase();
     const memo = ['TON','SOL'].includes(network) ? 'BM-' + crypto.randomBytes(9).toString('hex').toUpperCase() : null;
