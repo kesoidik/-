@@ -246,7 +246,10 @@ function verifySolanaTransaction(statusResult, transactionResult, deposit) {
   }
   const blockTime = Number(transactionResult.blockTime);
   const minTime = Math.floor(Number(deposit?.created_at) / 1000) - 60;
-  if (!Number.isFinite(blockTime) || !Number.isFinite(minTime) || blockTime < minTime) {
+  const statusSlot = Number(signatureStatus.slot);
+  const transactionSlot = Number(transactionResult.slot);
+  if (!Number.isFinite(blockTime) || !Number.isFinite(minTime) || blockTime < minTime
+      || (Number.isFinite(statusSlot) && Number.isFinite(transactionSlot) && statusSlot !== transactionSlot)) {
     return { verified: false, reason: 'transaction_time_invalid' };
   }
   const message = transactionResult.transaction?.message;
