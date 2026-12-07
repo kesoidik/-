@@ -2423,14 +2423,19 @@ async function routeApi(req, res, url) {
         db.exec('ROLLBACK');
         return sendJson(res, 401, { error: 'Неверный текущий пароль. Ключи доступа не изменены.' });
       }
-      if (Number(account.totp_enabled) !== 1) {
+      const existingPasskeyCount = Number(db.prepare('SELECT COUNT(*) AS count FROM passkeys WHERE user_id=?').get(user.id).count);
+      if (existingPasskeyCount === 0) {
         db.exec('ROLLBACK');
-        return sendJson(res, 403, { error: 'Для безопасного восстановления сначала должна быть включена двухфакторная аутентификация.' });
+        return sendJson(res, 409, { error: 'В аккаунте нет зарегистрированных ключей доступа для восстановления.' });
       }
-      recoveryResult = consumeTotpOrRecoveryCode(user.id, totpCode);
-      if (!recoveryResult) {
-        db.exec('ROLLBACK');
-        return sendJson(res, 401, { error: 'Неверный код 2FA или резервный код. Ключи доступа не изменены.' });
+      if (Number(account.totp_enabled) === 1) {
+        recoveryResult = consumeTotpOrRecoveryCode(user.id, totpCode);
+        if (!recoveryResult) {
+          db.exec('ROLLBACK');
+          return sendJson(res, 401, { error: 'Неверный код 2FA или резервный код. Ключи доступа не изменены.' });
+        }
+      } else {
+        recoveryResult = 'password';
       }
       const now = Date.now();
       db.prepare('UPDATE sessions SET revoked_at=? WHERE user_id=? AND id<>? AND revoked_at IS NULL')
