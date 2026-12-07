@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { Address, beginCell } = require('@ton/core');
-const { verifyNativeGramTrace, decodeTonTextComment, decodeJettonTransferNotification, decimalToAtomic } = require('./ton-raw-deposit-verifier');
+const { verifyNativeGramTrace, decodeTonTextComment, decodeJettonTransferNotification, decodeTonStackAddress, verifyJettonNotificationTrace, traceHasMessagePath, decimalToAtomic } = require('./ton-raw-deposit-verifier');
 
 const senderAddress = '0:' + '1'.repeat(64);
 const recipientAddress = '0:' + '2'.repeat(64);
@@ -101,7 +101,102 @@ test('rejects a non-notification Jetton body', () => {
 test('converts decimal GRAM amount to exact nanograms', () => {
   assert.equal(decimalToAtomic('1.25').toString(), '1250000000');
   assert.equal(decimalToAtomic('0.000000001').toString(), '1');
+  assert.equal(decimalToAtomic('0.000000000000000001', 18).toString(), '1');
   assert.throws(() => decimalToAtomic('1.0000000001'));
+});
+
+test('decodes the jetton wallet address returned in a TonAPI stack cell', () => {
+  const cell = beginCell().storeAddress(Address.parse(recipientAddress)).endCell().toBoc().toString('base64');
+  assert.equal(decodeTonStackAddress({ type: 'slice', slice: cell }), recipientAddress);
+  assert.equal(decodeTonStackAddress({ type: 'num', num: '1' }), null);
+});
+
+function jettonFixture() {
+  const ownerJettonWallet = '0:' + '3'.repeat(64);
+  const senderJettonWallet = '0:' + '4'.repeat(64);
+  const firstMessageHash = '44'.repeat(32);
+  const notificationHash = '55'.repeat(32);
+  const firstMessageHashBase64 = Buffer.from(firstMessageHash, 'hex').toString('base64');
+  const notificationHashBase64 = Buffer.from(notificationHash, 'hex').toString('base64');
+  const forwardPayload = beginCell().storeUint(0, 32).storeStringTail(memo).endCell();
+  const notificationBody = beginCell()
+    .storeUint(0x7362d09c, 32)
+    .storeUint(81, 64)
+    .storeCoins(2500000n)
+    .storeAddress(Address.parse(senderAddress))
+    .storeBit(1)
+    .storeRef(forwardPayload)
+    .endCell()
+    .toBoc()
+    .toString('base64');
+  const firstMessage = {
+    hash: firstMessageHashBase64,
+    source: senderAddress,
+    destination: ownerJettonWallet,
+    value: '10000000',
+    msg_type: 'int_msg'
+  };
+  const notification = {
+    hash: notificationHashBase64,
+    source: ownerJettonWallet,
+    destination: recipientAddress,
+    value: '1',
+    msg_type: 'int_msg',
+    msg_data: { body: notificationBody }
+  };
+  const sender = successfulTransaction(senderHash, senderAddress, 1700000001, { out_msgs: [firstMessage] });
+  const jettonWallet = successfulTransaction('66'.repeat(32), ownerJettonWallet, 1700000002, {
+    in_msg: firstMessage,
+    out_msgs: [notification]
+  });
+  const recipient = successfulTransaction(recipientHash, recipientAddress, 1700000003, {
+    in_msg: notification,
+    out_msgs: []
+  });
+  return {
+    ownerJettonWallet,
+    senderJettonWallet,
+    trace: {
+      trace_state: 'complete',
+      is_incomplete: false,
+      emulated: false,
+      trace_info: { pending_messages: 0 },
+      transactions: {
+        [senderHashBase64]: sender,
+        [Buffer.from('66'.repeat(32), 'hex').toString('base64')]: jettonWallet,
+        [recipientHashBase64]: recipient
+      }
+    },
+    deposit: {
+      tx_hash: senderHash,
+      wallet_address: recipientAddress,
+      payment_amount: '2.5',
+      amount: '2.5',
+      asset_decimals: 6,
+      memo,
+      created_at: 1700000000000
+    }
+  };
+}
+
+test('verifies a TEP-74 notification only from the configured owner jetton wallet', () => {
+  const { ownerJettonWallet, trace, deposit } = jettonFixture();
+  const result = verifyJettonNotificationTrace(trace, deposit, ownerJettonWallet, canonicalizeAddress);
+  assert.equal(result.verified, true);
+  assert.equal(result.amountAtomic, '2500000');
+  assert.equal(result.recipientTransactionHash, recipientHash);
+});
+
+test('rejects a Jetton notification from an untrusted wallet contract', () => {
+  const { trace, deposit } = jettonFixture();
+  const result = verifyJettonNotificationTrace(trace, deposit, '0:' + '9'.repeat(64), canonicalizeAddress);
+  assert.equal(result.verified, false);
+});
+
+test('rejects a Jetton notification when the transfer path or destination execution is invalid', () => {
+  const { ownerJettonWallet, trace, deposit } = jettonFixture();
+  trace.transactions[recipientHashBase64].out_msgs = [{ hash: '77'.repeat(32) }];
+  assert.equal(verifyJettonNotificationTrace(trace, deposit, ownerJettonWallet, canonicalizeAddress).verified, false);
 });
 
 test('accepts only a finalized raw transfer with exact recipient, amount, memo and successful recipient transaction', () => {
