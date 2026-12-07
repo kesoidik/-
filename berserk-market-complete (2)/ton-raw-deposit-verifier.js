@@ -52,7 +52,7 @@ function successfulOrdinaryTransaction(transaction) {
 }
 
 function decimalToAtomic(value, decimals = 9) {
-  const match = String(value).match(/^(0|[1-9][0-9]{0,11})(?:\\.([0-9]{1,9}))?$/);
+  const match = String(value).match(/^(0|[1-9][0-9]{0,11})(?:\.([0-9]{1,9}))?$/);
   if (!match) throw new Error('invalid decimal amount');
   const fraction = (match[2] || '').padEnd(decimals, '0');
   return BigInt(match[1]) * (10n ** BigInt(decimals)) + BigInt(fraction || '0');
