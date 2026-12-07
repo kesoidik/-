@@ -1219,10 +1219,16 @@ async function routeApi(req, res, url) {
   if (pathname === '/api/deposits' && method === 'GET') {
     requireAuth(user);
     checkRateLimit(req, 'deposits-list', 30, 60_000);
-    const rows = db.prepare(`SELECT id,network,asset,wallet_address AS address,amount,COALESCE(payment_amount,amount) AS paymentAmount,memo,status,tx_hash AS txHash,created_at AS createdAt,submitted_at AS submittedAt
-      FROM deposit_requests WHERE user_id=? ORDER BY created_at DESC LIMIT 50`).all(user.id);
+    const requestedLimit = Number(url.searchParams.get('limit') || 50);
+    const limit = Number.isSafeInteger(requestedLimit) ? Math.min(100, Math.max(1, requestedLimit)) : 50;
+    const beforeCreatedAt = Number(url.searchParams.get('before') || 0);
+    const rows = beforeCreatedAt > 0
+      ? db.prepare(`SELECT id,network,asset,wallet_address AS address,amount,COALESCE(payment_amount,amount) AS paymentAmount,memo,status,tx_hash AS txHash,created_at AS createdAt,submitted_at AS submittedAt
+        FROM deposit_requests WHERE user_id=? AND created_at<? ORDER BY created_at DESC LIMIT ?`).all(user.id, beforeCreatedAt, limit)
+      : db.prepare(`SELECT id,network,asset,wallet_address AS address,amount,COALESCE(payment_amount,amount) AS paymentAmount,memo,status,tx_hash AS txHash,created_at AS createdAt,submitted_at AS submittedAt
+        FROM deposit_requests WHERE user_id=? ORDER BY created_at DESC LIMIT ?`).all(user.id, limit);
     const balances = db.prepare('SELECT asset,amount_atomic AS amountAtomic,updated_at AS updatedAt FROM account_balances WHERE user_id=? ORDER BY asset').all(user.id);
-    return sendJson(res, 200, { deposits: rows, balances });
+    return sendJson(res, 200, { deposits: rows, balances, nextBefore: rows.length === limit ? rows[rows.length - 1].createdAt : null });
   }
   if (pathname === '/api/deposits' && method === 'POST') {
     requireAuth(user);
@@ -2172,6 +2178,22 @@ async function routeApi(req, res, url) {
     if (token) db.prepare('UPDATE sessions SET revoked_at=? WHERE token_hash=? AND revoked_at IS NULL').run(Date.now(), hashToken(token));
     if (token) { const row = db.prepare('SELECT user_id FROM sessions WHERE token_hash=?').get(hashToken(token)); if (row) logSecurityEvent(req, row.user_id, 'logout'); }
     return sendJson(res, 200, { ok: true }, { 'Set-Cookie': sessionCookie('', 0) });
+  }
+
+  if (pathname === '/api/admin/deposits' && method === 'GET') {
+    requireAdmin(user);
+    checkRateLimit(req, 'admin-deposits-read', 30, 60_000);
+    const requestedLimit = Number(url.searchParams.get('limit') || 50);
+    const limit = Number.isSafeInteger(requestedLimit) ? Math.min(100, Math.max(1, requestedLimit)) : 50;
+    const beforeId = Number(url.searchParams.get('before') || 0);
+    const rows = beforeId > 0
+      ? db.prepare(`SELECT d.id,d.user_id AS userId,u.email,d.network,d.asset,d.amount,d.payment_amount AS paymentAmount,
+          d.wallet_address AS address,d.memo,d.status,d.tx_hash AS txHash,d.created_at AS createdAt,d.submitted_at AS submittedAt
+        FROM deposit_requests d JOIN users u ON u.id=d.user_id WHERE d.id<? ORDER BY d.created_at DESC,d.id DESC LIMIT ?`).all(beforeId, limit)
+      : db.prepare(`SELECT d.id,d.user_id AS userId,u.email,d.network,d.asset,d.amount,d.payment_amount AS paymentAmount,
+          d.wallet_address AS address,d.memo,d.status,d.tx_hash AS txHash,d.created_at AS createdAt,d.submitted_at AS submittedAt
+        FROM deposit_requests d JOIN users u ON u.id=d.user_id ORDER BY d.created_at DESC,d.id DESC LIMIT ?`).all(limit);
+    return sendJson(res, 200, { deposits: rows, nextBefore: rows.length === limit ? rows[rows.length - 1].id : null });
   }
 
   if (pathname === '/api/admin/audit' && method === 'GET') {
