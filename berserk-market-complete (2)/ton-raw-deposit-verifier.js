@@ -199,7 +199,7 @@ function verifyJettonNotificationTrace(trace, deposit, jettonWalletAddress, cano
 
 const EVM_TRANSFER_TOPIC = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
 const EVM_CHAIN_IDS = { ETH: 1n, BNB: 56n, BASE: 8453n };
-const EVM_MIN_CONFIRMATIONS = { ETH: 64n, BNB: 15n, BASE: 20n };
+const EVM_MIN_CONFIRMATIONS = { ETH: 64n, BNB: 21n, BASE: 64n };
 
 function hexBigInt(value) {
   if (typeof value !== 'string' || !/^0x[0-9a-f]+$/i.test(value)) return null;
