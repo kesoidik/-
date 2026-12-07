@@ -1002,6 +1002,9 @@ async function verifyTonJettonDeposit(depositId, userId) {
   if (!deposit) throw Object.assign(new Error('Заявка не найдена'), { status: 404 });
   if (deposit.status === 'verified') return { verified: true, credited: true, status: 'verified' };
   if (deposit.status !== 'pending_verification' || !deposit.tx_hash) throw Object.assign(new Error('Заявка ещё не ожидает проверки транзакции'), { status: 409 });
+  // TonAPI warns that classified actions are display data, not a stable basis for business logic.
+  // Keep deposits pending until verification uses raw on-chain messages and execution results.
+  return { verified: false, credited: false, status: 'pending_verification', message: 'Автозачисление Jetton временно отключено до проверки по исходным сообщениям блокчейна. Средства не зачислены.' };
   if (deposit.network !== 'TON' || !['USDT','USDC'].includes(deposit.asset)) {
     return { verified: false, credited: false, status: 'pending_verification', message: 'Автопроверка этой пары сети и актива ещё не подключена.' };
   }
@@ -1073,6 +1076,8 @@ async function verifyTonNativeDeposit(depositId, userId) {
   if (deposit.status !== 'pending_verification' || !deposit.tx_hash) {
     throw Object.assign(new Error('Заявка ещё не ожидает проверки транзакции'), { status: 409 });
   }
+  // Do not credit based on classified actions; raw-message verification is required.
+  return { verified: false, credited: false, status: 'pending_verification', message: 'Автозачисление GRAM временно отключено до проверки исходных сообщений и исполнения транзакций. Средства не зачислены.' };
   // This verifier intentionally supports only native TON. Jettons and other chains
   // remain pending until their exact token contract/mint and provider-specific checks exist.
   if (deposit.network !== 'TON' || deposit.asset !== 'TON') {
