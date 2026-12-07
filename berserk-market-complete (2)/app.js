@@ -41,7 +41,8 @@ async function apiRequest(path, options = {}) {
   const requestPath = String(path).split('?')[0];
   const passkeyExemptPaths = ['/api/auth/logout', '/api/auth/passkeys/register-options', '/api/auth/passkeys/register-verify', '/api/auth/passkeys/recover'];
   if (currentUser?.isRootSession && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(requestMethod) && !passkeyExemptPaths.includes(requestPath)) {
-    headers['X-BM-Passkey-Proof'] = JSON.stringify(await createRootPasskeyProof(requestPath, requestMethod));
+    const proof = await createRootPasskeyProof(requestPath, requestMethod);
+    if (proof) headers['X-BM-Passkey-Proof'] = JSON.stringify(proof);
   }
   let response;
   try {
@@ -119,9 +120,10 @@ function serializeWebAuthnCredential(credential) {
   return result;
 }
 async function createRootPasskeyProof(targetPath, targetMethod) {
-  if (!window.PublicKeyCredential || !navigator.credentials?.get) throw new Error('Этот браузер не поддерживает WebAuthn. Откройте Berserk Market в актуальном браузере через localhost или HTTPS.');
   const query = new URLSearchParams({ method: targetMethod, path: targetPath });
   const challengeData = await apiRequest('/api/auth/root-proof/options?' + query.toString());
+  if (challengeData.required === false) return null;
+  if (!window.PublicKeyCredential || !navigator.credentials?.get) throw new Error('Этот браузер не поддерживает WebAuthn. Откройте Berserk Market в актуальном браузере через localhost или HTTPS.');
   const assertion = await navigator.credentials.get({ publicKey: preparePublicKeyOptions(challengeData.options) });
   if (!assertion) throw new Error('Подтверждение ключом доступа отменено. Операция не выполнена.');
   return { requestId: challengeData.requestId, response: serializeWebAuthnCredential(assertion) };
@@ -637,8 +639,8 @@ async function requestAccountPasswordReset() {
   }
 }
 
-function depositNetworkLabel(network) { return network === 'TON' ? 'GRAM' : network; }
-function depositAssetLabel(asset) { return asset === 'TON' ? 'GRAM' : asset; }
+function depositNetworkLabel(network) { return network; }
+function depositAssetLabel(asset) { return asset; }
 
 function depositStatusLabel(status) {
   return ({ awaiting_payment: 'Ожидает перевода', pending_verification: 'Хэш отправлен — ожидает проверки', credited: 'Зачислено', verified: 'Зачислено', rejected: 'Отклонено', expired: 'Истекла' })[status] || status;
@@ -672,7 +674,7 @@ async function loadDepositPanel() {
     const [config, data] = await Promise.all([apiRequest('/api/settings'), apiRequest('/api/deposits?' + historyQuery.toString())]);
     const balanceNode = document.getElementById('accountDepositBalances');
     if (balanceNode) {
-      const labels = { TON: 'GRAM', SOL: 'SOL', ETH: 'ETH', BNB: 'BNB', TRX: 'TRX', USDT: 'USDT', USDC: 'USDC' }, scale = 10n ** 18n;
+      const labels = { GRAM: 'GRAM', TON: 'TON', SOL: 'SOL', ETH: 'ETH', BNB: 'BNB', TRX: 'TRX', USDT: 'USDT', USDC: 'USDC' }, scale = 10n ** 18n;
       const rows = (data.balances || []).map(balance => { const atomic = BigInt(String(balance.amountAtomic || '0')), whole = atomic / scale, fraction = (atomic % scale).toString().padStart(18, '0').replace(/0+$/, ''); return { atomic, label: labels[balance.asset] || balance.asset, amount: whole.toString() + (fraction ? '.' + fraction : '') }; }).filter(balance => balance.atomic > 0n);
       balanceNode.textContent = rows.length ? 'Баланс: ' + rows.map(balance => balance.label + ' — ' + balance.amount + ' ' + balance.label).join(' · ') : 'Баланс: пока нет зачисленных средств';
     }
@@ -1382,7 +1384,7 @@ async function loadPasskeyStatus() {
     const passkeys = Array.isArray(data.passkeys) ? data.passkeys : [];
     if (status) status.textContent = data.count
       ? 'Зарегистрировано ключей доступа: ' + data.count + '. Для каждого изменяющего действия требуется подтверждение.'
-      : 'Ключ доступа ещё не зарегистрирован. До регистрации изменяющие действия корневой сессии будут заблокированы.';
+      : 'Windows Hello / FIDO2 не включён. Изменения и пополнения доступны без этого подтверждения.';
     if (button) button.textContent = data.count ? 'Добавить ещё один ключ доступа' : 'Зарегистрировать Windows Hello / FIDO2';
     if (list) list.innerHTML = passkeys.length ? passkeys.map(item => {
       const transports = Array.isArray(item.transports) && item.transports.length ? item.transports.join(', ') : 'не указан';
@@ -1434,8 +1436,10 @@ async function registerAccountPasskey() {
   let totpCode = '';
   try {
     const currentStatus = await apiRequest('/api/auth/passkeys/status');
-    totpCode = window.prompt('Введите код 2FA или один резервный код:') || '';
-    if (!totpCode) throw new Error('Регистрация отменена: требуется подтверждение 2FA.');
+    if (currentStatus.totpEnabled) {
+      totpCode = window.prompt('Введите код 2FA или один резервный код:') || '';
+      if (!totpCode) throw new Error('Регистрация отменена: требуется подтверждение 2FA.');
+    }
     if (button) button.disabled = true;
     if (status) status.textContent = 'Подготавливаем регистрацию ключа…';
     const challenge = await apiRequest('/api/auth/passkeys/register-options', {
@@ -1714,7 +1718,7 @@ function setupAdmin() {
     const network = document.getElementById('depositWalletNetwork')?.value || '';
     const asset = document.getElementById('depositWalletAsset')?.value || '';
     const box = document.getElementById('depositTokenConfig');
-    const needsToken = ['TON','SOL','ETH','BNB','BASE','TRX'].includes(network) && ['USDT','USDC'].includes(asset);
+    const needsToken = ['TON','SOL','ETH','BNB','BASE','TRX'].includes(network) && (['USDT','USDC'].includes(asset) || (asset === 'GRAM' && network === 'TON'));
     if (box) box.style.display = needsToken ? 'grid' : 'none';
     const label = document.querySelector('label[for="depositWalletTokenAddress"]');
     const input = document.getElementById('depositWalletTokenAddress');
@@ -1733,7 +1737,7 @@ function setupAdmin() {
     const decimalsInput = String(document.getElementById('depositWalletDecimals')?.value ?? '').trim();
     const decimals = decimalsInput === '' ? NaN : Number(decimalsInput);
     if (!isValidAddressForNetwork(address, network)) { showToast('Адрес не соответствует выбранной сети: ' + networkAddressHint(network), 'error'); return; }
-    if (['TON','SOL','ETH','BNB','BASE','TRX'].includes(network) && ['USDT','USDC'].includes(asset)) {
+    if (['TON','SOL','ETH','BNB','BASE','TRX'].includes(network) && (['USDT','USDC'].includes(asset) || (asset === 'GRAM' && network === 'TON'))) {
       if (!isValidAddressForNetwork(tokenAddress, network)) {
         showToast(network === 'SOL' ? 'Укажите корректный SPL mint Solana' : network === 'TON' ? 'Укажите корректный Jetton master-контракт GRAM' : network === 'TRX' ? 'Укажите корректный TRC-20 contract TRON' : 'Укажите корректный ERC-20 contract', 'error');
         return;
@@ -1743,7 +1747,7 @@ function setupAdmin() {
     const wallets = settings.depositWallets || [];
     if (wallets.some(item => item.network === network && item.asset === asset)) { showToast('Для этого актива и сети адрес уже добавлен', 'error'); return; }
     if (wallets.length >= 30) { showToast('Можно добавить не более 30 адресов', 'error'); return; }
-    wallets.push({ network, asset, address, ...(tokenAddress && ['TON','SOL','ETH','BNB','BASE','TRX'].includes(network) && ['USDT','USDC'].includes(asset) ? { tokenAddress, decimals } : {}), enabled: true });
+    wallets.push({ network, asset, address, ...(tokenAddress && ['TON','SOL','ETH','BNB','BASE','TRX'].includes(network) && (['USDT','USDC'].includes(asset) || (asset === 'GRAM' && network === 'TON')) ? { tokenAddress, decimals } : {}), enabled: true });
     settings.depositWallets = wallets;
     document.getElementById('depositWalletAddress').value = '';
     if (document.getElementById('depositWalletTokenAddress')) document.getElementById('depositWalletTokenAddress').value = '';
@@ -1801,10 +1805,10 @@ function renderDepositWallets() {
     container.innerHTML = '<div style="padding:12px;border:1px dashed var(--border);border-radius:8px;color:var(--text-muted);font-size:.86rem;">Адреса ещё не добавлены. Старый GRAM-адрес продолжает работать для существующих заказов.</div>';
     return;
   }
-  const networkNames = { TON: 'GRAM', SOL: 'Solana', TRX: 'TRON', ETH: 'Ethereum', BNB: 'BNB Smart Chain', BASE: 'Base' };
+  const networkNames = { TON: 'TON', SOL: 'Solana', TRX: 'TRON', ETH: 'Ethereum', BNB: 'BNB Smart Chain', BASE: 'Base' };
   container.innerHTML = wallets.map((wallet, index) => '<div style="display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:10px;align-items:center;padding:10px;border:1px solid var(--border);border-radius:8px;">' +
     '<input type="checkbox" data-wallet-enabled="' + index + '"' + (wallet.enabled !== false ? ' checked' : '') + ' aria-label="Включить адрес">' +
-    '<div style="min-width:0;"><strong>' + escapeHtml(depositAssetLabel(wallet.asset)) + ' · ' + escapeHtml(networkNames[wallet.network] || wallet.network) + '</strong><div style="font-family:monospace;font-size:.76rem;overflow-wrap:anywhere;color:var(--text-muted);">' + escapeHtml(wallet.address) + '</div>' + (wallet.tokenAddress ? '<div style="font-size:.75rem;color:var(--text-muted);overflow-wrap:anywhere;">Mint / Master: ' + escapeHtml(wallet.tokenAddress) + ' · decimals: ' + escapeHtml(wallet.decimals) + '</div>' : (['TON','SOL','ETH','BNB','BASE','TRX'].includes(wallet.network) && ['USDT','USDC'].includes(wallet.asset) ? '<div style="font-size:.75rem;color:var(--danger);">Не задан token contract / mint</div>' : '')) + '</div>' +
+    '<div style="min-width:0;"><strong>' + escapeHtml(depositAssetLabel(wallet.asset)) + ' · ' + escapeHtml(networkNames[wallet.network] || wallet.network) + '</strong><div style="font-family:monospace;font-size:.76rem;overflow-wrap:anywhere;color:var(--text-muted);">' + escapeHtml(wallet.address) + '</div>' + (wallet.tokenAddress ? '<div style="font-size:.75rem;color:var(--text-muted);overflow-wrap:anywhere;">Mint / Master: ' + escapeHtml(wallet.tokenAddress) + ' · decimals: ' + escapeHtml(wallet.decimals) + '</div>' : (['TON','SOL','ETH','BNB','BASE','TRX'].includes(wallet.network) && (['USDT','USDC'].includes(wallet.asset) || wallet.asset === 'GRAM') ? '<div style="font-size:.75rem;color:var(--danger);">Не задан token contract / mint</div>' : '')) + '</div>' +
     '<button type="button" class="btn btn-outline" data-wallet-remove="' + index + '" style="padding:5px 9px;">Удалить</button></div>').join('');
 }
 
