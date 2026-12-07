@@ -749,7 +749,35 @@ async function submitDepositHash(id, button) {
   } catch (error) { showToast(error.message || 'Не удалось отправить хэш', 'error'); }
   finally { button.disabled = false; }
 }
+let activeAccountTab = 'overview';
+
+function setAccountTab(tab) {
+  const dashboard = document.getElementById('accountDashboard');
+  if (!dashboard) return;
+  const panels = [...dashboard.querySelectorAll('[data-account-panel]')];
+  const target = panels.find(panel => panel.getAttribute('data-account-panel') === tab);
+  if (!target) tab = 'overview';
+  panels.forEach(panel => {
+    const active = panel.getAttribute('data-account-panel') === tab;
+    panel.hidden = !active;
+    panel.classList.toggle('is-active', active);
+  });
+  dashboard.querySelectorAll('[data-account-tab]').forEach(button => {
+    const active = button.getAttribute('data-account-tab') === tab;
+    button.classList.toggle('active', active);
+    if (button.classList.contains('account-nav-button')) {
+      button.setAttribute('aria-current', active ? 'page' : 'false');
+    }
+  });
+  activeAccountTab = tab;
+}
+
 function setupAccount() {
+  document.getElementById('accountDashboard')?.addEventListener('click', event => {
+    const trigger = event.target.closest('[data-account-tab]');
+    if (!trigger || !document.getElementById('accountDashboard')?.contains(trigger)) return;
+    setAccountTab(trigger.getAttribute('data-account-tab'));
+  });
   document.getElementById('depositCreateBtn')?.addEventListener('click', createDepositRequest);
   document.getElementById('depositHistoryMoreBtn')?.addEventListener('click', loadMoreUserDeposits);
   ['userDepositPeriod','userDepositState','userDepositNetwork'].forEach(id => document.getElementById(id)?.addEventListener('change', loadDepositPanel));
@@ -852,6 +880,7 @@ function refreshAccountUI() {
   if (!authPanel || !dashboard) return;
   authPanel.style.display = currentUser ? 'none' : 'block';
   dashboard.style.display = currentUser ? 'block' : 'none';
+  setAccountTab(currentUser ? activeAccountTab : 'overview');
   if (nav) nav.textContent = currentUser ? 'Аккаунт' : 'Войти';
   const email = document.getElementById('accountEmail');
   const accountId = document.getElementById('accountStableId');
