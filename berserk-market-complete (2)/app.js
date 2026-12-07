@@ -634,7 +634,82 @@ async function requestAccountPasswordReset() {
   }
 }
 
+function depositStatusLabel(status) {
+  return ({ awaiting_payment: 'Ожидает перевода', pending_verification: 'Хэш отправлен — ожидает проверки', credited: 'Зачислено', rejected: 'Отклонено', expired: 'Истекла' })[status] || status;
+}
+async function loadDepositPanel() {
+  const status = document.getElementById('depositPanelStatus');
+  const list = document.getElementById('depositRequestsList');
+  if (!currentUser || !status || !list) return;
+  try {
+    const [config, data] = await Promise.all([apiRequest('/api/settings'), apiRequest('/api/deposits')]);
+    const wallets = (Array.isArray(config.depositWallets) ? config.depositWallets : []).filter(w => w.enabled);
+    const assetSelect = document.getElementById('depositAssetSelect');
+    const networkSelect = document.getElementById('depositNetworkSelect');
+    const pairs = [...new Map(wallets.map(w => [w.asset + ':' + w.network, w])).values()];
+    const assets = [...new Set(pairs.map(w => w.asset))];
+    const selectedAsset = assets.includes(assetSelect.value) ? assetSelect.value : (assets[0] || '');
+    assetSelect.innerHTML = assets.map(asset => '<option value="' + escapeHtml(asset) + '">' + escapeHtml(asset) + '</option>').join('');
+    assetSelect.value = selectedAsset;
+    const networks = pairs.filter(w => w.asset === selectedAsset);
+    const selectedNetwork = networks.some(w => w.network === networkSelect.value) ? networkSelect.value : (networks[0]?.network || '');
+    networkSelect.innerHTML = networks.map(w => '<option value="' + escapeHtml(w.network) + '">' + escapeHtml(w.network) + '</option>').join('');
+    networkSelect.value = selectedNetwork;
+    const create = document.getElementById('depositCreateBtn');
+    create.disabled = pairs.length === 0;
+    status.textContent = pairs.length ? 'Доступные способы пополнения загружены.' : 'Владелец сайта ещё не настроил адреса для пополнения.';
+    list.innerHTML = (data.deposits || []).map(d => `
+      <article style="padding:12px;border:1px solid var(--border);border-radius:9px;background:rgba(0,0,0,.12);">
+        <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;"><strong>${escapeHtml(d.asset)} · ${escapeHtml(d.network)} — ${escapeHtml(d.amount)}</strong><span style="font-size:.8rem;color:var(--text-muted);">${escapeHtml(depositStatusLabel(d.status))}</span></div>
+        <p style="font-size:.78rem;color:var(--text-muted);margin:7px 0 3px;">Адрес получателя</p><code style="display:block;overflow-wrap:anywhere;user-select:all;">${escapeHtml(d.address)}</code>
+        ${d.memo ? '<p style="font-size:.78rem;color:var(--text-muted);margin:8px 0 3px;">Memo / комментарий — обязательно укажите</p><code style="display:block;overflow-wrap:anywhere;user-select:all;">'+escapeHtml(d.memo)+'</code>' : ''}
+        ${d.txHash ? '<p style="font-size:.78rem;color:var(--text-muted);margin:8px 0 3px;">Хэш транзакции</p><code style="display:block;overflow-wrap:anywhere;">'+escapeHtml(d.txHash)+'</code>' : ''}
+        ${d.status === 'awaiting_payment' ? '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;"><input data-deposit-hash="'+escapeHtml(d.id)+'" maxlength="160" placeholder="Хэш транзакции" style="flex:1;min-width:190px;padding:9px;background:rgba(255,255,255,.06);border:1px solid var(--border);border-radius:8px;color:var(--text);"><button type="button" class="btn btn-outline" data-deposit-submit="'+escapeHtml(d.id)+'">Я оплатил</button></div>' : ''}
+        ${d.status === 'pending_verification' ? '<p style="font-size:.78rem;color:var(--warning,#f0b44d);margin:8px 0 0;">Платёж ещё не проверен. Баланс не пополнен.</p>' : ''}
+      </article>`).join('') || '<p class="empty-state">Заявок на пополнение пока нет.</p>';
+  } catch (error) {
+    status.textContent = error.message || 'Не удалось загрузить пополнения.';
+  }
+}
+async function createDepositRequest() {
+  const button = document.getElementById('depositCreateBtn');
+  const amount = document.getElementById('depositAmountInput')?.value.trim();
+  button.disabled = true;
+  try {
+    await showDepositInstructionsBeforeDeposit(async () => {
+      const result = await apiRequest('/api/deposits', { method: 'POST', body: JSON.stringify({
+        asset: document.getElementById('depositAssetSelect').value,
+        network: document.getElementById('depositNetworkSelect').value,
+        amount
+      }) });
+      document.getElementById('depositAmountInput').value = '';
+      showToast('Заявка создана. Проверьте адрес и сумму.', 'success');
+      await loadDepositPanel();
+    });
+  } catch (error) { showToast(error.message || 'Не удалось создать заявку', 'error'); }
+  finally { button.disabled = false; }
+}
+async function submitDepositHash(id, button) {
+  const input = document.querySelector('[data-deposit-hash="' + CSS.escape(id) + '"]');
+  button.disabled = true;
+  try {
+    const result = await apiRequest('/api/deposits/' + encodeURIComponent(id) + '/transaction', {
+      method: 'POST', body: JSON.stringify({ txHash: input?.value.trim() || '' })
+    });
+    showToast(result.message || 'Хэш отправлен. Ожидает проверки.', 'success');
+    await loadDepositPanel();
+  } catch (error) { showToast(error.message || 'Не удалось отправить хэш', 'error'); }
+  finally { button.disabled = false; }
+}
 function setupAccount() {
+  document.getElementById('depositCreateBtn')?.addEventListener('click', createDepositRequest);
+  document.getElementById('depositAssetSelect')?.addEventListener('change', loadDepositPanel);
+  document.getElementById('depositNetworkSelect')?.addEventListener('change', () => {});
+  document.getElementById('depositRequestsList')?.addEventListener('click', event => {
+    const button = event.target.closest('button[data-deposit-submit]');
+    if (button) submitDepositHash(button.getAttribute('data-deposit-submit'), button);
+  });
+
   document.getElementById('authPasswordResetBtn')?.addEventListener('click', requestAccountPasswordReset);
   document.getElementById('authModeToggle')?.addEventListener('click', () => {
     authRegisterMode = !authRegisterMode;
@@ -735,6 +810,7 @@ function refreshAccountUI() {
   renderMyOrders();
   if (currentUser) {
     loadAccountProfile();
+    loadDepositPanel();
     loadSecuritySessions();
     loadSecurityEvents();
     loadSecurityNotifications();
