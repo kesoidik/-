@@ -7,7 +7,7 @@ const crypto = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
 const { generateRegistrationOptions, verifyRegistrationResponse, generateAuthenticationOptions, verifyAuthenticationResponse } = require('@simplewebauthn/server');
 const nodemailer = require('nodemailer');
-const { verifyNativeGramTrace } = require('./ton-raw-deposit-verifier');
+const { verifyNativeGramTrace, verifyJettonNotificationTrace, decodeTonStackAddress } = require('./ton-raw-deposit-verifier');
 
 // Tiny .env reader (no extra runtime dependencies required).
 const ENV_PATH = path.join(__dirname, '.env');
@@ -980,19 +980,107 @@ function canonicalTonAddress(value) {
   return workchain + ':' + bytes.subarray(2, 34).toString('hex');
 }
 async function verifyTonJettonDeposit(depositId, userId) {
-  const deposit = db.prepare(`SELECT id,user_id,network,asset,status,tx_hash
+  const deposit = db.prepare(`SELECT id,user_id,network,asset,wallet_address,amount,payment_amount,memo,status,tx_hash,created_at,token_address,asset_decimals
     FROM deposit_requests WHERE id=? AND user_id=?`).get(depositId, userId);
   if (!deposit) throw Object.assign(new Error('Заявка не найдена'), { status: 404 });
   if (deposit.status === 'verified') return { verified: true, credited: true, status: 'verified' };
   if (deposit.status !== 'pending_verification' || !deposit.tx_hash) {
     throw Object.assign(new Error('Заявка ещё не ожидает проверки транзакции'), { status: 409 });
   }
-  return {
-    verified: false,
-    credited: false,
-    status: 'pending_verification',
-    message: 'Автозачисление Jetton временно отключено: требуется проверка исходных сообщений, тела transfer, master-контракта и результата исполнения. Средства не зачислены.'
-  };
+  if (deposit.network !== 'TON' || !['USDT','USDC'].includes(deposit.asset)) {
+    return { verified: false, credited: false, status: 'pending_verification', message: 'Автопроверка для этой пары сети и актива ещё не подключена.' };
+  }
+
+  const masterAddress = canonicalTonAddress(deposit.token_address || '');
+  const ownerAddress = canonicalTonAddress(deposit.wallet_address || '');
+  const decimals = Number(deposit.asset_decimals);
+  if (!masterAddress || !ownerAddress || !Number.isInteger(decimals) || decimals < 0 || decimals > 18) {
+    return { verified: false, credited: false, status: 'pending_verification', message: 'Для Jetton-заявки не настроены проверяемые master-контракт, кошелёк получателя или точность токена. Средства не зачислены.' };
+  }
+
+  const headers = { Accept: 'application/json' };
+  if (process.env.TONAPI_TOKEN) headers.Authorization = 'Bearer ' + process.env.TONAPI_TOKEN;
+  const methodUrl = `https://tonapi.io/v2/blockchain/accounts/${encodeURIComponent(masterAddress)}/methods/get_wallet_address?args=${encodeURIComponent(ownerAddress)}`;
+  const methodResponse = await fetch(methodUrl, { headers, signal: AbortSignal.timeout(12000) });
+  if (methodResponse.status === 404) {
+    return { verified: false, credited: false, status: 'pending_verification', message: 'Master-контракт пока не вернул Jetton-кошелёк получателя. Средства не зачислены.' };
+  }
+  if (!methodResponse.ok) throw Object.assign(new Error(`Провайдер GRAM вернул HTTP ${methodResponse.status} при проверке Jetton-кошелька`), { status: 502 });
+  const methodResult = await methodResponse.json();
+  if (methodResult?.success !== true || Number(methodResult.exit_code) !== 0 || !Array.isArray(methodResult.stack)) {
+    return { verified: false, credited: false, status: 'pending_verification', message: 'Не удалось достоверно получить Jetton-кошелёк из master-контракта. Средства не зачислены.' };
+  }
+  const jettonWalletAddress = decodeTonStackAddress(methodResult.stack[0]);
+  if (!jettonWalletAddress) {
+    return { verified: false, credited: false, status: 'pending_verification', message: 'Ответ master-контракта не содержит проверяемый адрес Jetton-кошелька. Средства не зачислены.' };
+  }
+
+  const traceUrl = `https://tonapi.io/v2/traces/${encodeURIComponent(deposit.tx_hash)}`;
+  const traceResponse = await fetch(traceUrl, { headers, signal: AbortSignal.timeout(12000) });
+  if (traceResponse.status === 404) {
+    return { verified: false, credited: false, status: 'pending_verification', message: 'Транзакция пока не найдена в GRAM. Средства не зачислены; повторите проверку позже.' };
+  }
+  if (!traceResponse.ok) throw Object.assign(new Error(`Провайдер GRAM вернул HTTP ${traceResponse.status} при проверке Jetton-перевода`), { status: 502 });
+  const payload = await traceResponse.json();
+  const trace = payload && typeof payload === 'object'
+    ? { ...payload, ...(payload.trace && typeof payload.trace === 'object' ? payload.trace : {}) }
+    : null;
+  const rawCheck = verifyJettonNotificationTrace(trace, deposit, jettonWalletAddress, canonicalTonAddress);
+  if (!rawCheck.verified) {
+    return {
+      verified: false,
+      credited: false,
+      status: 'pending_verification',
+      message: 'В исходных транзакциях GRAM не подтверждены перевод нужного Jetton, master-кошелёк, сумма и memo. Средства не зачислены.'
+    };
+  }
+
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    const current = db.prepare(`SELECT status,tx_hash,payment_amount,amount,wallet_address,memo,created_at,token_address,asset_decimals
+      FROM deposit_requests WHERE id=? AND user_id=?`).get(deposit.id, userId);
+    if (!current) throw new Error('Deposit disappeared during verification');
+    if (current.status === 'verified') {
+      db.exec('COMMIT;');
+      return { verified: true, credited: true, status: 'verified' };
+    }
+    if (current.status !== 'pending_verification' || current.tx_hash !== deposit.tx_hash
+        || current.wallet_address !== deposit.wallet_address || current.memo !== deposit.memo
+        || Number(current.created_at) !== Number(deposit.created_at)
+        || current.token_address !== deposit.token_address
+        || Number(current.asset_decimals) !== decimals
+        || String(current.payment_amount || current.amount) !== String(deposit.payment_amount || deposit.amount)) {
+      db.exec('ROLLBACK;');
+      return { verified: false, credited: false, status: current.status, message: 'Данные заявки изменились во время проверки. Обновите историю.' };
+    }
+    const existingLedger = db.prepare("SELECT id FROM balance_ledger WHERE entry_type='deposit' AND reference_id=?").get(deposit.id);
+    if (existingLedger) throw new Error('Deposit ledger exists before verified status');
+    const amountAtomic = decimalAmountToAtomic(String(current.payment_amount || current.amount), decimals);
+    const balance = db.prepare('SELECT amount_atomic FROM account_balances WHERE user_id=? AND asset=?').get(userId, deposit.asset);
+    const nextBalance = BigInt(balance?.amount_atomic || '0') + amountAtomic;
+    const now = Date.now();
+    db.prepare(`INSERT INTO balance_ledger(user_id,asset,amount_atomic,entry_type,reference_id,created_at)
+      VALUES(?,?,?,?,?,?)`).run(userId, deposit.asset, amountAtomic.toString(), 'deposit', deposit.id, now);
+    db.prepare(`INSERT INTO account_balances(user_id,asset,amount_atomic,updated_at) VALUES(?,?,?,?)
+      ON CONFLICT(user_id,asset) DO UPDATE SET amount_atomic=excluded.amount_atomic,updated_at=excluded.updated_at`)
+      .run(userId, deposit.asset, nextBalance.toString(), now);
+    const changed = db.prepare("UPDATE deposit_requests SET status='verified',verified_at=? WHERE id=? AND user_id=? AND status='pending_verification' AND tx_hash=?")
+      .run(now, deposit.id, userId, deposit.tx_hash);
+    if (Number(changed.changes) !== 1) throw new Error('Deposit status transition conflict');
+    db.exec('COMMIT;');
+    return {
+      verified: true,
+      credited: true,
+      status: 'verified',
+      creditedAmount: atomicToDecimal(amountAtomic, decimals),
+      asset: deposit.asset,
+      senderTransactionHash: rawCheck.senderTransactionHash,
+      recipientTransactionHash: rawCheck.recipientTransactionHash
+    };
+  } catch (error) {
+    try { db.exec('ROLLBACK;'); } catch {}
+    throw error;
+  }
 }
 async function verifyTonNativeDeposit(depositId, userId) {
   const deposit = db.prepare(`SELECT id,user_id,network,asset,wallet_address,amount,payment_amount,memo,status,tx_hash,created_at
