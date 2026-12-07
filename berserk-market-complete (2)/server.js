@@ -1402,6 +1402,10 @@ function cleanDepositWallets(raw) {
       if (!validateWallet(tokenAddress, 'SOL')) throw Object.assign(new Error('Для Solana SPL укажите корректный адрес mint в записи №' + (index + 1)), { status: 400 });
       if (!Number.isInteger(assetDecimals) || assetDecimals < 0 || assetDecimals > 18) throw Object.assign(new Error('Укажите точную decimals токена (0–18) в записи №' + (index + 1)), { status: 400 });
     }
+    if (['ETH','BNB','BASE'].includes(network) && ['USDT','USDC'].includes(asset)) {
+      if (!validateWallet(tokenAddress, network)) throw Object.assign(new Error('Для EVM-токена укажите корректный ERC-20 contract в записи №' + (index + 1)), { status: 400 });
+      if (!Number.isInteger(assetDecimals) || assetDecimals < 0 || assetDecimals > 18) throw Object.assign(new Error('Укажите точную decimals токена (0–18) в записи №' + (index + 1)), { status: 400 });
+    }
     const key = network + ':' + asset;
     if (seen.has(key)) throw Object.assign(new Error('Адрес для ' + asset + ' в сети ' + network + ' уже добавлен'), { status: 400 });
     seen.add(key);
