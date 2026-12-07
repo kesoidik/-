@@ -2842,7 +2842,7 @@ function openProductModal(id) {
       </div>
 
       <div style="background:rgba(255,255,255,0.04);border-radius:10px;padding:10px 12px;margin-bottom:12px;font-size:0.85rem;color:var(--text-muted);display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-        <span>Курс по объёму: <span id="usdtRateLine">$500 → ${formatTon(minimumGram)} GRAM</span></span>
+        <span>Курс по объёму: <span id="usdtRateLine">$${exchange.minUsd} → ${formatTon(minimumGram)} GRAM</span></span>
         <span id="usdtPairLine" style="color:var(--accent);font-weight:600;">Пара не выбрана</span>
       </div>
 
@@ -2919,11 +2919,10 @@ function openProductModal(id) {
     }
 
     function syncFromUsd() {
-      let usd = getCurrentUsd();
-      const ton = usd >= exchange.minUsd ? usdtToTon(usd, exchange) : usdtToTon(exchange.minUsd, exchange);
-      if (editingField !== 'ton') {
-        sendTonEl.value = usd >= exchange.minUsd ? String(ton) : '';
-      }
+      const usd = getCurrentUsd();
+      const validUsd = Number.isSafeInteger(usd) && usd >= exchange.minUsd && usd <= 1_000_000;
+      const ton = validUsd ? usdtToTon(usd, exchange) : minimumGram;
+      if (editingField !== 'ton') sendTonEl.value = validUsd ? String(ton) : '';
       updatePayAndBtn(usd >= exchange.minUsd ? usd : 0, ton);
     }
 
@@ -2939,14 +2938,15 @@ function openProductModal(id) {
 
     function updatePayAndBtn(usd, ton) {
       if (rateLine) rateLine.textContent = `$${exchange.minUsd} → ${formatTon(minimumGram)} GRAM · базовая оплата + курс`;
+      const validAmount = Number.isSafeInteger(usd) && usd >= exchange.minUsd && usd <= 1_000_000;
       const payLabel = document.getElementById('payBoxTonLabel');
-      const effectiveTon = usd >= exchange.minUsd ? usdtToTon(usd, exchange) : usdtToTon(exchange.minUsd, exchange);
+      const effectiveTon = validAmount ? usdtToTon(usd, exchange) : minimumGram;
       if (payLabel) payLabel.textContent = formatTon(effectiveTon);
       const box = document.getElementById('tonPayAmount');
       if (box) box.textContent = formatTon(effectiveTon);
       if (selectedNet) {
-        buyBtn.disabled = false;
-        buyBtn.textContent = `Обменять · ${formatTon(effectiveTon)} → USDT ${selectedNet}`;
+        buyBtn.disabled = !validAmount;
+        buyBtn.textContent = validAmount ? `Обменять · ${formatTon(effectiveTon)} → USDT ${selectedNet}` : (usd > 1_000_000 ? 'Максимум $1 000 000' : `Минимум $${exchange.minUsd}`);
         if (pairLine) pairLine.textContent = `GRAM → USDT (${selectedNet})`;
         if (recvBadge) recvBadge.textContent = `USDT · ${selectedNet}`;
         if (recvHint) recvHint.textContent = selectedNet + ' · от $' + exchange.minUsd;
@@ -3038,7 +3038,7 @@ function openProductModal(id) {
         usd = tonToUsdt(ton, exchange);
         amountEl.value = String(usd);
       }
-      if (isNaN(usd) || usd < exchange.minUsd) {
+      if (!Number.isSafeInteger(usd) || usd < exchange.minUsd || usd > 1_000_000) {
         showToast(`Минимум от $${exchange.minUsd} (${formatTon(minimumGram)} GRAM)`, 'error');
         return;
       }

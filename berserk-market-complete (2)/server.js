@@ -199,6 +199,8 @@ if (balanceScaleVersion !== '18') {
   const oldBalances = db.prepare('SELECT user_id,asset,amount_atomic FROM account_balances').all();
   if (unsupportedTypes.length) throw new Error('Balance scale migration stopped: unsupported ledger entry types exist');
   if (!ledgerRows.length && oldBalances.some(row => BigInt(row.amount_atomic || '0') !== 0n)) throw new Error('Balance scale migration stopped: non-zero balances exist without ledger history; manual reconciliation is required');
+  const ledgerKeys = new Set(ledgerRows.map(row => JSON.stringify([Number(row.user_id), row.asset])));
+  for (const row of oldBalances) if (BigInt(row.amount_atomic || '0') !== 0n && !ledgerKeys.has(JSON.stringify([Number(row.user_id), row.asset]))) throw new Error('Balance scale migration stopped: an existing non-zero balance has no ledger entry');
   const totals = new Map();
   for (const row of ledgerRows) {
     if (!row.network || !row.reference_id || Number(row.deposit_user_id) !== Number(row.user_id) || row.deposit_asset !== row.asset) throw new Error('Balance scale migration stopped: a deposit ledger entry does not match its original deposit');
