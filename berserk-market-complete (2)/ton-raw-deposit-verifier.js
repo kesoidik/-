@@ -33,6 +33,30 @@ function decodeTonTextComment(message) {
   }
 }
 
+function decodeJettonTransferNotification(message) {
+  const body = message?.msg_data?.body
+    || message?.message_content?.body
+    || message?.body;
+  if (typeof body !== 'string' || !body.trim() || body.length > 20000) return null;
+  try {
+    const cells = Cell.fromBoc(Buffer.from(body.replace(/-/g, '+').replace(/_/g, '/'), 'base64'));
+    if (cells.length !== 1) return null;
+    const slice = cells[0].beginParse();
+    if (slice.remainingBits < 32 || slice.loadUint(32) !== 0x7362d09c) return null;
+    const queryId = slice.loadUintBig(64);
+    const amount = slice.loadCoins();
+    const sender = slice.loadAddress();
+    const payloadIsRef = slice.loadBit();
+    const payload = payloadIsRef ? slice.loadRef().beginParse() : slice;
+    if (payload.remainingBits < 32 || payload.loadUint(32) !== 0) return null;
+    const memo = payload.loadStringTail();
+    if (!sender || typeof memo !== 'string') return null;
+    return { queryId: queryId.toString(), amount: amount.toString(), sender: sender.toRawString(), memo };
+  } catch {
+    return null;
+  }
+}
+
 function accountAddress(transaction) {
   const candidates = [
     transaction?.account,
@@ -149,4 +173,4 @@ function verifyNativeGramTrace(trace, deposit, canonicalizeAddress) {
   return { verified: false, reason: 'matching_successful_transfer_not_found' };
 }
 
-module.exports = { tonHashToHex, decodeTonTextComment, successfulOrdinaryTransaction, decimalToAtomic, verifyNativeGramTrace };
+module.exports = { tonHashToHex, decodeTonTextComment, decodeJettonTransferNotification, successfulOrdinaryTransaction, decimalToAtomic, verifyNativeGramTrace };
