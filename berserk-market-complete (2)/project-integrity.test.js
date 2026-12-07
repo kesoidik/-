@@ -80,3 +80,43 @@ test('account dashboard is organized into accessible independent sections', () =
   assert.ok(app.includes('function setAccountTab(tab)'), 'account tab switching handler must exist');
   assert.ok(app.includes("setAccountTab(currentUser ? activeAccountTab : 'overview')"), 'account navigation must initialize on login');
 });
+
+test('disabled 2FA and unregistered passkeys never become mandatory for deposits', () => {
+  const server = read('server.js');
+  const app = read('app.js');
+  const depositStart = server.indexOf('// BERSERK_DEPOSITS_V2:');
+  const depositEnd = server.indexOf('// BERSERK_EMAIL_CHANGE_V1:', depositStart);
+  assert.ok(depositStart >= 0 && depositEnd > depositStart, 'deposit handlers must remain isolated');
+  const depositHandlers = server.slice(depositStart, depositEnd);
+  assert.ok(!depositHandlers.includes('consumeTotpOrRecoveryCode'), 'deposit creation, submission and verification must not require TOTP');
+
+  assert.match(server, /const rootPasskeyCount = rootSession && mutatingMethod[\s\S]*?COUNT\(\*\).*?passkeys[\s\S]*?: 0;/,
+    'root WebAuthn protection must be based on actually registered passkeys');
+  assert.match(server, /if \(rootPasskeyCount > 0\) \{[\s\S]*?требуется подтверждение Windows Hello или FIDO2/,
+    'root actions require WebAuthn only when a passkey exists');
+  assert.match(server, /if \(!passkeys\.length\) return sendJson\(res, 200, \{ required: false \}\);/,
+    'root proof options must explicitly report that passkey proof is not required when none are registered');
+  assert.ok(app.includes('if (challengeData.required === false) return null;'),
+    'the browser must skip WebAuthn when the server reports no registered passkey');
+  assert.ok(app.includes('if (proof) headers[\'X-BM-Passkey-Proof\']'),
+    'the browser must attach passkey proof only when a proof was actually requested');
+});
+
+test('2FA fields and passkey recovery request a code only when 2FA is enabled', () => {
+  const html = read('index.html');
+  const app = read('app.js');
+  const server = read('server.js');
+  for (const id of ['accountEmailChangeTotp','accountPasswordTotp','accountLoginLockTotpCode','sessionRenewalTotpCode']) {
+    const field = html.match(new RegExp('<input[^>]*id="' + id + '"[^>]*>'));
+    assert.ok(field, 'missing optional 2FA field ' + id);
+    assert.match(field[0], /data-totp-optional/);
+    assert.match(field[0], /hidden/);
+  }
+  assert.ok(app.includes('function renderOptionalTotpInputs(enabled)'), 'optional 2FA fields must follow the actual account setting');
+  assert.match(app, /if \(currentStatus\.totpEnabled\) \{[\s\S]*?Введите действующий код 2FA/,
+    'passkey recovery prompts for TOTP only when it is enabled');
+  assert.match(server, /if \(Number\(account\.totp_enabled\) === 1\) \{\s*recoveryResult = consumeTotpOrRecoveryCode\(user\.id, totpCode\);/,
+    'passkey recovery verifies TOTP only when enabled');
+  assert.ok(!server.includes('Для безопасного восстановления сначала должна быть включена двухфакторная аутентификация'),
+    'passkey recovery must remain available when TOTP is disabled');
+});
