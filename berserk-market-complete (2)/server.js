@@ -1160,7 +1160,7 @@ async function routeApi(req, res, url) {
     const asset = String(body.asset || '').trim().toUpperCase();
     const amount = String(body.amount ?? '').trim();
     if (!DEPOSIT_NETWORKS.includes(network) || !DEPOSIT_ASSETS.includes(asset)) return sendJson(res, 400, { error: 'Выберите поддерживаемую сеть и актив' });
-    if (!/^(?:0|[1-9]\d{0,11})(?:\\.\d{1,18})?$/.test(amount) || !/[1-9]/.test(amount)) return sendJson(res, 400, { error: 'Укажите корректную сумму' });
+    if (!/^(?:0|[1-9][0-9]{0,11})(?:[.][0-9]{1,18})?$/.test(amount) || !/[1-9]/.test(amount)) return sendJson(res, 400, { error: 'Укажите корректную сумму' });
     const wallet = getDepositWallets().find(item => item.enabled && item.network === network && item.asset === asset);
     if (!wallet) return sendJson(res, 400, { error: 'Пополнение этим активом в выбранной сети сейчас недоступно' });
     const id = 'DEP-' + crypto.randomBytes(10).toString('hex').toUpperCase();
