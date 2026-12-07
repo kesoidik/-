@@ -1,23 +1,18 @@
-# Dependencies and local runtime state
 node_modules/
 .env
 .env.*
 !.env.example
 data/
+backup*/
+**/backup*/
 *.sqlite
-*.sqlite3
+*.sqlite-*
 *.db
-*.sqlite-shm
-*.sqlite-wal
-*.log
-
-# Local backups and patch artifacts
-*.bak*
+*.db-*
+*.bak
+*.bak.*
 *.backup
-*.backup2
+*.backup.*
 *.before-*
-*.exchange-backup
-*.security-backup-*
-*.security-patch*
-*-BACKUP-*/
-backup-*/
+*.security-backup*
+*.log

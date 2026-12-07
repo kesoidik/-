@@ -8,6 +8,7 @@ const { DatabaseSync } = require('node:sqlite');
 const { generateRegistrationOptions, verifyRegistrationResponse, generateAuthenticationOptions, verifyAuthenticationResponse } = require('@simplewebauthn/server');
 const nodemailer = require('nodemailer');
 const { verifyNativeGramTrace, verifyJettonNotificationTrace, decodeTonStackAddress, verifySolanaTransaction, verifyEvmTransaction, verifyTronTransaction, tronBase58ToHex } = require('./ton-raw-deposit-verifier');
+const { canonicalBalanceAtomic, randomIncrementAtomic } = require('./deposit-accounting');
 
 // Tiny .env reader (no extra runtime dependencies required).
 const ENV_PATH = path.join(__dirname, '.env');
@@ -185,6 +186,37 @@ if (!depositColumnNames.has('payment_amount')) {
 }
 db.exec("DROP INDEX IF EXISTS idx_deposit_payment_amount_unique");
 db.exec("CREATE UNIQUE INDEX idx_deposit_payment_amount_unique ON deposit_requests(network, asset, wallet_address, payment_amount) WHERE payment_amount IS NOT NULL AND network NOT IN ('TON','SOL')");
+
+// Normalize all account balances to 18 decimal places across every chain and token.
+const balanceLedgerColumns = new Set(db.prepare('PRAGMA table_info(balance_ledger)').all().map(column => column.name));
+if (!balanceLedgerColumns.has('amount_decimals')) db.exec('ALTER TABLE balance_ledger ADD COLUMN amount_decimals INTEGER');
+const balanceScaleVersion = db.prepare('SELECT value FROM settings WHERE key=?').get('balanceScaleVersion')?.value;
+if (balanceScaleVersion !== '18') {
+  const ledgerRows = db.prepare(`SELECT l.id,l.user_id,l.asset,l.amount_atomic,l.entry_type,l.reference_id,l.amount_decimals,
+      d.user_id AS deposit_user_id,d.asset AS deposit_asset,d.network,d.asset_decimals
+    FROM balance_ledger l LEFT JOIN deposit_requests d ON l.entry_type='deposit' AND l.reference_id=d.id ORDER BY l.id`).all();
+  const unsupportedTypes = db.prepare('SELECT DISTINCT entry_type FROM balance_ledger WHERE entry_type<>?').all('deposit');
+  const oldBalances = db.prepare('SELECT user_id,asset,amount_atomic FROM account_balances').all();
+  if (unsupportedTypes.length) throw new Error('Balance scale migration stopped: unsupported ledger entry types exist');
+  if (!ledgerRows.length && oldBalances.some(row => BigInt(row.amount_atomic || '0') !== 0n)) throw new Error('Balance scale migration stopped: non-zero balances exist without ledger history; manual reconciliation is required');
+  const totals = new Map();
+  for (const row of ledgerRows) {
+    if (!row.network || !row.reference_id || Number(row.deposit_user_id) !== Number(row.user_id) || row.deposit_asset !== row.asset) throw new Error('Balance scale migration stopped: a deposit ledger entry does not match its original deposit');
+    const decimals = row.amount_decimals == null ? (row.asset_decimals == null ? depositAssetDecimals(row.network, row.asset) : Number(row.asset_decimals)) : Number(row.amount_decimals);
+    if (!Number.isInteger(decimals) || decimals < 0 || decimals > 18) throw new Error('Balance scale migration stopped: invalid historical asset precision');
+    const key = JSON.stringify([Number(row.user_id), row.asset]);
+    totals.set(key, (totals.get(key) || 0n) + canonicalBalanceAtomic(row.amount_atomic, decimals));
+  }
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    db.prepare('DELETE FROM account_balances').run();
+    const insertBalance = db.prepare('INSERT INTO account_balances(user_id,asset,amount_atomic,updated_at) VALUES(?,?,?,?)');
+    const updatedAt = Date.now();
+    for (const [key, amount] of totals) { const [userId, asset] = JSON.parse(key); insertBalance.run(userId, asset, amount.toString(), updatedAt); }
+    db.prepare('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run('balanceScaleVersion', '18');
+    db.exec('COMMIT');
+  } catch (error) { try { db.exec('ROLLBACK'); } catch {} throw error; }
+}
 
 // BERSERK_SESSION_MANAGEMENT_V1: extend sessions without deleting existing rows.
 const sessionColumnNames = new Set(db.prepare('PRAGMA table_info(sessions)').all().map(column => column.name));
@@ -869,10 +901,18 @@ function cleanProduct(raw, id) {
   }
   const networks = [...new Set((Array.isArray(raw.networks) ? raw.networks : []).filter(n => NETWORKS.includes(n)))];
   const priceTon = raw.priceTon == null || raw.priceTon === '' ? null : Number(raw.priceTon);
-  if (category === 'crypto' && networks.length === 0 && raw.special !== 'usdt') throw Object.assign(new Error('Для крипто-объявления выберите сеть'), { status: 400 });
+  if (raw.special === 'usdt' && category !== 'crypto') throw Object.assign(new Error('Объявление обмена USDT должно оставаться в категории «Крипто»'), { status: 400 });
+  if (category === 'crypto' && networks.length === 0) throw Object.assign(new Error('Для крипто-объявления выберите хотя бы одну сеть'), { status: 400 });
   if (category === 'crypto' && raw.special !== 'usdt' && !(priceTon > 0)) throw Object.assign(new Error('Укажите цену в GRAM больше нуля'), { status: 400 });
+  let exchangeConfig = {};
+  if (raw.special === 'usdt') {
+    const exchangeMinUsd = Number(raw.exchangeMinUsd ?? 500), exchangeBaseTon = Number(raw.exchangeBaseTon ?? 2.5), exchangeRateTon = Number(raw.exchangeRateTon ?? 0.005);
+    const minimumGram = Math.round((exchangeBaseTon + exchangeRateTon * exchangeMinUsd) * 100) / 100;
+    if (!Number.isSafeInteger(exchangeMinUsd) || exchangeMinUsd < 1 || exchangeMinUsd > 1_000_000 || !Number.isFinite(exchangeBaseTon) || exchangeBaseTon < 0 || exchangeBaseTon > 1_000_000 || Math.round(exchangeBaseTon * 100) !== exchangeBaseTon * 100 || !Number.isFinite(exchangeRateTon) || exchangeRateTon < 0.000001 || exchangeRateTon > 1000 || Math.round(exchangeRateTon * 1_000_000) !== exchangeRateTon * 1_000_000 || !Number.isFinite(minimumGram) || minimumGram <= 0) throw Object.assign(new Error('Проверьте параметры обмена: минимум USDT — целое число, базовая оплата GRAM — до 2 знаков, курс — до 6 знаков; минимальная оплата должна быть больше нуля.'), { status: 400 });
+    exchangeConfig = { exchangeEnabled: raw.exchangeEnabled !== false, exchangeMinUsd, exchangeBaseTon, exchangeRateTon };
+  }
   const image = typeof raw.image === 'string' ? raw.image.slice(0, 2_500_000) : '';
-  return { ...raw, id, title, price, priceTon, category, networks: category === 'crypto' ? networks : [], active: raw.active !== false, description: String(raw.description || '').slice(0, 4000), image };
+  return { ...raw, ...exchangeConfig, id, title, price, priceTon, category, networks: category === 'crypto' ? networks : [], active: raw.active !== false, description: String(raw.description || '').slice(0, 4000), image };
 }
 function getProduct(id) {
   const row = db.prepare('SELECT data FROM products WHERE id=?').get(Number(id));
@@ -919,10 +959,10 @@ function createUniqueDepositPaymentAmount(network, asset, walletAddress, request
   const baseAtomic = decimalAmountToAtomic(requestedAmount, decimals);
   // TON and Solana use a per-request memo; only networks without memo receive a random amount suffix.
   if (network === 'TON' || network === 'SOL') return atomicToDecimal(baseAtomic, decimals);
-  // Keep the random increment below 0.001 units while using the asset's exact atomic precision.
-  const randomUpperExclusive = decimals <= 6 ? 1000 : decimals <= 9 ? 1_000_000 : 250_000_000_000_000;
+  // The random increment is strictly below 0.001 units at every supported precision.
+  if (decimals < 4) throw Object.assign(new Error('Для сети без memo у токена должно быть не менее 4 знаков после запятой.'), { status: 400 });
   for (let attempt = 0; attempt < 64; attempt++) {
-    const increment = BigInt(crypto.randomInt(1, randomUpperExclusive));
+    const increment = randomIncrementAtomic(decimals);
     const paymentAmount = atomicToDecimal(baseAtomic + increment, decimals);
     const exists = db.prepare('SELECT 1 FROM deposit_requests WHERE network=? AND asset=? AND wallet_address=? AND payment_amount=? LIMIT 1')
       .get(network, asset, walletAddress, paymentAmount);
@@ -1057,11 +1097,12 @@ async function verifyTronDeposit(depositId, userId) {
     const existingLedger = db.prepare("SELECT id FROM balance_ledger WHERE entry_type='deposit' AND reference_id=?").get(deposit.id);
     if (existingLedger) throw new Error('Deposit ledger exists before verified status');
     const amountAtomic = decimalAmountToAtomic(String(current.payment_amount || current.amount), decimals);
+    const balanceAtomic = canonicalBalanceAtomic(amountAtomic, decimals);
     const balance = db.prepare('SELECT amount_atomic FROM account_balances WHERE user_id=? AND asset=?').get(userId, deposit.asset);
-    const nextBalance = BigInt(balance?.amount_atomic || '0') + amountAtomic;
+    const nextBalance = BigInt(balance?.amount_atomic || '0') + balanceAtomic;
     const now = Date.now();
-    db.prepare(`INSERT INTO balance_ledger(user_id,asset,amount_atomic,entry_type,reference_id,created_at)
-      VALUES(?,?,?,?,?,?)`).run(userId, deposit.asset, amountAtomic.toString(), 'deposit', deposit.id, now);
+    db.prepare(`INSERT INTO balance_ledger(user_id,asset,amount_atomic,entry_type,reference_id,amount_decimals,created_at)
+      VALUES(?,?,?,?,?,?,?)`).run(userId, deposit.asset, amountAtomic.toString(), 'deposit', deposit.id, decimals, now);
     db.prepare(`INSERT INTO account_balances(user_id,asset,amount_atomic,updated_at) VALUES(?,?,?,?)
       ON CONFLICT(user_id,asset) DO UPDATE SET amount_atomic=excluded.amount_atomic,updated_at=excluded.updated_at`)
       .run(userId, deposit.asset, nextBalance.toString(), now);
@@ -1178,11 +1219,12 @@ async function verifyEvmDeposit(depositId, userId) {
     const existingLedger = db.prepare("SELECT id FROM balance_ledger WHERE entry_type='deposit' AND reference_id=?").get(deposit.id);
     if (existingLedger) throw new Error('Deposit ledger exists before verified status');
     const amountAtomic = decimalAmountToAtomic(String(current.payment_amount || current.amount), decimals);
+    const balanceAtomic = canonicalBalanceAtomic(amountAtomic, decimals);
     const balance = db.prepare('SELECT amount_atomic FROM account_balances WHERE user_id=? AND asset=?').get(userId, deposit.asset);
-    const nextBalance = BigInt(balance?.amount_atomic || '0') + amountAtomic;
+    const nextBalance = BigInt(balance?.amount_atomic || '0') + balanceAtomic;
     const now = Date.now();
-    db.prepare(`INSERT INTO balance_ledger(user_id,asset,amount_atomic,entry_type,reference_id,created_at)
-      VALUES(?,?,?,?,?,?)`).run(userId, deposit.asset, amountAtomic.toString(), 'deposit', deposit.id, now);
+    db.prepare(`INSERT INTO balance_ledger(user_id,asset,amount_atomic,entry_type,reference_id,amount_decimals,created_at)
+      VALUES(?,?,?,?,?,?,?)`).run(userId, deposit.asset, amountAtomic.toString(), 'deposit', deposit.id, decimals, now);
     db.prepare(`INSERT INTO account_balances(user_id,asset,amount_atomic,updated_at) VALUES(?,?,?,?)
       ON CONFLICT(user_id,asset) DO UPDATE SET amount_atomic=excluded.amount_atomic,updated_at=excluded.updated_at`)
       .run(userId, deposit.asset, nextBalance.toString(), now);
@@ -1281,11 +1323,12 @@ async function verifySolanaDeposit(depositId, userId) {
     const existingLedger = db.prepare("SELECT id FROM balance_ledger WHERE entry_type='deposit' AND reference_id=?").get(deposit.id);
     if (existingLedger) throw new Error('Deposit ledger exists before verified status');
     const amountAtomic = decimalAmountToAtomic(String(current.payment_amount || current.amount), decimals);
+    const balanceAtomic = canonicalBalanceAtomic(amountAtomic, decimals);
     const balance = db.prepare('SELECT amount_atomic FROM account_balances WHERE user_id=? AND asset=?').get(userId, deposit.asset);
-    const nextBalance = BigInt(balance?.amount_atomic || '0') + amountAtomic;
+    const nextBalance = BigInt(balance?.amount_atomic || '0') + balanceAtomic;
     const now = Date.now();
-    db.prepare(`INSERT INTO balance_ledger(user_id,asset,amount_atomic,entry_type,reference_id,created_at)
-      VALUES(?,?,?,?,?,?)`).run(userId, deposit.asset, amountAtomic.toString(), 'deposit', deposit.id, now);
+    db.prepare(`INSERT INTO balance_ledger(user_id,asset,amount_atomic,entry_type,reference_id,amount_decimals,created_at)
+      VALUES(?,?,?,?,?,?,?)`).run(userId, deposit.asset, amountAtomic.toString(), 'deposit', deposit.id, decimals, now);
     db.prepare(`INSERT INTO account_balances(user_id,asset,amount_atomic,updated_at) VALUES(?,?,?,?)
       ON CONFLICT(user_id,asset) DO UPDATE SET amount_atomic=excluded.amount_atomic,updated_at=excluded.updated_at`)
       .run(userId, deposit.asset, nextBalance.toString(), now);
@@ -1384,11 +1427,12 @@ async function verifyTonJettonDeposit(depositId, userId) {
     const existingLedger = db.prepare("SELECT id FROM balance_ledger WHERE entry_type='deposit' AND reference_id=?").get(deposit.id);
     if (existingLedger) throw new Error('Deposit ledger exists before verified status');
     const amountAtomic = decimalAmountToAtomic(String(current.payment_amount || current.amount), decimals);
+    const balanceAtomic = canonicalBalanceAtomic(amountAtomic, decimals);
     const balance = db.prepare('SELECT amount_atomic FROM account_balances WHERE user_id=? AND asset=?').get(userId, deposit.asset);
-    const nextBalance = BigInt(balance?.amount_atomic || '0') + amountAtomic;
+    const nextBalance = BigInt(balance?.amount_atomic || '0') + balanceAtomic;
     const now = Date.now();
-    db.prepare(`INSERT INTO balance_ledger(user_id,asset,amount_atomic,entry_type,reference_id,created_at)
-      VALUES(?,?,?,?,?,?)`).run(userId, deposit.asset, amountAtomic.toString(), 'deposit', deposit.id, now);
+    db.prepare(`INSERT INTO balance_ledger(user_id,asset,amount_atomic,entry_type,reference_id,amount_decimals,created_at)
+      VALUES(?,?,?,?,?,?,?)`).run(userId, deposit.asset, amountAtomic.toString(), 'deposit', deposit.id, decimals, now);
     db.prepare(`INSERT INTO account_balances(user_id,asset,amount_atomic,updated_at) VALUES(?,?,?,?)
       ON CONFLICT(user_id,asset) DO UPDATE SET amount_atomic=excluded.amount_atomic,updated_at=excluded.updated_at`)
       .run(userId, deposit.asset, nextBalance.toString(), now);
@@ -1461,11 +1505,12 @@ async function verifyTonNativeDeposit(depositId, userId) {
     const existingLedger = db.prepare("SELECT id FROM balance_ledger WHERE entry_type='deposit' AND reference_id=?").get(deposit.id);
     if (existingLedger) throw new Error('Deposit ledger exists before verified status');
     const amountAtomic = decimalAmountToAtomic(String(current.payment_amount || current.amount), 9);
+    const balanceAtomic = canonicalBalanceAtomic(amountAtomic, 9);
     const balance = db.prepare('SELECT amount_atomic FROM account_balances WHERE user_id=? AND asset=?').get(userId, 'TON');
-    const nextBalance = BigInt(balance?.amount_atomic || '0') + amountAtomic;
+    const nextBalance = BigInt(balance?.amount_atomic || '0') + balanceAtomic;
     const now = Date.now();
-    db.prepare(`INSERT INTO balance_ledger(user_id,asset,amount_atomic,entry_type,reference_id,created_at)
-      VALUES(?,?,?,?,?,?)`).run(userId, 'TON', amountAtomic.toString(), 'deposit', deposit.id, now);
+    db.prepare(`INSERT INTO balance_ledger(user_id,asset,amount_atomic,entry_type,reference_id,amount_decimals,created_at)
+      VALUES(?,?,?,?,?,?,?)`).run(userId, 'TON', amountAtomic.toString(), 'deposit', deposit.id, 9, now);
     db.prepare(`INSERT INTO account_balances(user_id,asset,amount_atomic,updated_at) VALUES(?,?,?,?)
       ON CONFLICT(user_id,asset) DO UPDATE SET amount_atomic=excluded.amount_atomic,updated_at=excluded.updated_at`)
       .run(userId, 'TON', nextBalance.toString(), now);
@@ -1521,6 +1566,7 @@ function cleanDepositWallets(raw) {
     if (['USDT','USDC'].includes(asset) && !isValidDepositWalletConfig(network, asset, { address, tokenAddress, decimals: assetDecimals })) {
       throw Object.assign(new Error('Для ' + network + ' укажите корректный token contract / mint и точную decimals (0–18) в записи №' + (index + 1)), { status: 400 });
     }
+    if (['USDT','USDC'].includes(asset) && !['TON','SOL'].includes(network) && Number(assetDecimals) < 4) throw Object.assign(new Error('Для сети ' + network + ' без memo требуется минимум 4 знака после запятой у токена.'), { status: 400 });
     if (!['USDT','USDC'].includes(asset) && !isValidDepositWalletConfig(network, asset, { tokenAddress, decimals: assetDecimals })) {
       throw Object.assign(new Error('Актив ' + asset + ' не поддерживается в сети ' + network), { status: 400 });
     }
@@ -1628,14 +1674,17 @@ async function verifyTonOrder(order) {
   const minTime = Math.floor(Number(order.createdAt) / 1000) - 30;
   for (const tx of txs) {
     const utime = Number(tx.utime || tx.now || 0);
-    if (utime < minTime || tx.success === false || tx.aborted === true) continue;
+    if (utime < minTime || tx.success !== true || tx.aborted === true || tx.emulated === true) continue;
     const inMsg = tx.in_msg || tx.inMsg;
-    if (!inMsg) continue;
+    if (!inMsg || inMsg.bounced === true) continue;
+    const ownerAddress = canonicalTonAddress(tonAddress), sourceAddress = canonicalTonAddress(inMsg.source || ''), destinationAddress = canonicalTonAddress(inMsg.destination || '');
+    if (!ownerAddress || !sourceAddress || destinationAddress !== ownerAddress) continue;
     let value;
     try { value = BigInt(inMsg.value || inMsg.amount || 0); } catch { continue; }
     if (value !== expectedNano) continue;
     if (String(extractComment(inMsg)).trim().toUpperCase() !== String(order.memo).trim().toUpperCase()) continue;
-    const hash = String(tx.hash || tx.transaction_id?.hash || String(utime));
+    let hash;
+    try { hash = normalizeDepositTxHash('TON', String(tx.hash || tx.transaction_id?.hash || '')); } catch { continue; }
     // Claim and order transition are one SQLite transaction. BEGIN IMMEDIATE serializes
     // concurrent verifiers; the unique hash prevents one chain transaction paying twice.
     db.exec('BEGIN IMMEDIATE;');
@@ -3014,14 +3063,17 @@ async function routeApi(req, res, url) {
     }
     let tonAmount; let extra = {};
     if (type === 'usdt') {
-      const usd = Number(body.usd);
-      if (!Number.isFinite(usd) || usd < 500 || usd > 1_000_000) return sendJson(res, 400, { error: 'Минимальная сумма USDT — $500' });
       const usdtProduct = db.prepare("SELECT data FROM products WHERE json_extract(data,'$.special')='usdt'").get();
       const usdtListing = usdtProduct ? JSON.parse(usdtProduct.data) : null;
-      const allowed = usdtListing?.networks || NETWORKS;
+      if (!usdtListing || !usdtListing.active || usdtListing.exchangeEnabled === false) return sendJson(res, 409, { error: 'Обмен GRAM → USDT временно отключён владельцем сайта.' });
+      const minimumUsd = Number(usdtListing.exchangeMinUsd ?? 500), baseGram = Number(usdtListing.exchangeBaseTon ?? 2.5), gramPerUsd = Number(usdtListing.exchangeRateTon ?? 0.005);
+      const usd = Number(body.usd);
+      if (!Number.isSafeInteger(usd) || usd < minimumUsd || usd > 1_000_000) return sendJson(res, 400, { error: 'Минимальная сумма USDT — $' + minimumUsd + ', максимум — $1 000 000.' });
+      const allowed = Array.isArray(usdtListing.networks) ? usdtListing.networks : [];
       if (!allowed.includes(network)) return sendJson(res, 400, { error: 'Эта сеть недоступна для объявления USDT' });
-      tonAmount = Math.round((2.5 + 0.005 * usd) * 100) / 100;
-      extra = { usd: Math.round(usd) };
+      tonAmount = Math.round((baseGram + gramPerUsd * usd) * 100) / 100;
+      if (!Number.isFinite(tonAmount) || tonAmount <= 0) return sendJson(res, 409, { error: 'Для этой суммы не настроена положительная оплата в GRAM.' });
+      extra = { usd, exchangeConfig: { minimumUsd, baseGram, gramPerUsd } };
     } else if (type === 'crypto_product') {
       const product = getProduct(Number(body.productId));
       if (!product || !product.active || product.category !== 'crypto' || product.special === 'usdt') return sendJson(res, 404, { error: 'Крипто-объявление не найдено' });

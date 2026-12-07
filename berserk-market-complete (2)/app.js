@@ -2,17 +2,20 @@
 const DEFAULT_TON_ADDRESS = 'UQAk6xAouiQGBkqE1t5roCbOQ8rMsomlhl9ekKQiTkpjn2Oy';
 const USDT_NETWORKS = ['SOL', 'ETH', 'BNB', 'TRX', 'TON', 'BASE'];
 const USDT_MIN_USD = 500;
-// BERSERK_USDT_EXCHANGE_CALC_V1: keep in sync with the server-side USDT order formula.
-function usdtToTon(usd) {
+const DEFAULT_USDT_EXCHANGE = Object.freeze({ minUsd: 500, baseGram: 2.5, rateGram: 0.005 });
+function getUsdtExchangeConfig(product) {
+  const minUsd = Number(product?.exchangeMinUsd ?? DEFAULT_USDT_EXCHANGE.minUsd), baseGram = Number(product?.exchangeBaseTon ?? DEFAULT_USDT_EXCHANGE.baseGram), rateGram = Number(product?.exchangeRateTon ?? DEFAULT_USDT_EXCHANGE.rateGram);
+  return { enabled: product?.exchangeEnabled !== false, minUsd: Number.isSafeInteger(minUsd) && minUsd >= 1 && minUsd <= 1_000_000 ? minUsd : DEFAULT_USDT_EXCHANGE.minUsd, baseGram: Number.isFinite(baseGram) && baseGram >= 0 && baseGram <= 1_000_000 ? baseGram : DEFAULT_USDT_EXCHANGE.baseGram, rateGram: Number.isFinite(rateGram) && rateGram >= 0.000001 && rateGram <= 1000 ? rateGram : DEFAULT_USDT_EXCHANGE.rateGram };
+}
+function usdtToTon(usd, config = DEFAULT_USDT_EXCHANGE) {
   const amount = Number(usd);
   if (!Number.isFinite(amount) || amount <= 0) return 0;
-  return Math.round((2.5 + 0.005 * amount) * 100) / 100;
+  return Math.round((config.baseGram + config.rateGram * amount) * 100) / 100;
 }
-
-function tonToUsdt(ton) {
-  const amount = Number(ton);
-  if (!Number.isFinite(amount) || amount < 5) return 0;
-  return Math.max(USDT_MIN_USD, Math.round((amount - 2.5) / 0.005));
+function tonToUsdt(ton, config = DEFAULT_USDT_EXCHANGE) {
+  const amount = Number(ton), minimumGram = usdtToTon(config.minUsd, config);
+  if (!Number.isFinite(amount) || amount < minimumGram) return 0;
+  return Math.max(config.minUsd, Math.round((amount - config.baseGram) / config.rateGram));
 }
 
 function getProductNetworks(product) {
@@ -350,11 +353,11 @@ function renderProducts() {
         <div class="product-price">${
           p.special === 'stars' ? 'от 75 ₽' :
           p.special === 'premium' ? 'от 1290 ₽' :
-          p.special === 'usdt' ? 'от 5 GRAM / $500' :
+          p.special === 'usdt' ? (() => { const x=getUsdtExchangeConfig(p); return 'от ' + formatTon(usdtToTon(x.minUsd,x)) + ' GRAM / $' + x.minUsd; })() :
           (p.priceTon ? formatTon(p.priceTon) + ' <span>GRAM</span> · ' : '') +
           formatPrice(p.price) + ' <span>₽</span>'
         }</div>
-        ${p.category === 'crypto' && getProductNetworks(p).length ? `<div style="margin-top:7px;color:var(--text-muted);font-size:0.76rem;">Сети: ${getProductNetworks(p).join(' · ')}</div>` : ''}
+        ${p.category === 'crypto' && getProductNetworks(p).length ? `<div style="margin-top:7px;color:var(--text-muted);font-size:0.76rem;">Сети: ${getProductNetworks(p).map(depositNetworkLabel).join(' · ')}</div>` : ''}
       </div>
     </div>
   `).join('');
@@ -650,7 +653,7 @@ async function loadMoreUserDeposits() {
     const query = new URLSearchParams({ limit: '50', before: JSON.stringify(userDepositsBefore) });
     appendDepositFilters(query, 'userDeposit');
     const data = await apiRequest('/api/deposits?' + query.toString());
-    const html = (data.deposits || []).map(d => `<article style="padding:12px;border:1px solid var(--border);border-radius:9px;background:rgba(0,0,0,.12);"><strong>${escapeHtml(d.asset === 'TON' ? 'GRAM' : d.asset)} · ${escapeHtml(depositNetworkLabel(d.network))} — ${escapeHtml(d.paymentAmount || d.amount)} к оплате</strong><span style="margin-left:8px;color:var(--text-muted);font-size:.8rem;">${escapeHtml(depositStatusLabel(d.status))}</span>${d.txHash ? '<p><code style="overflow-wrap:anywhere;">'+escapeHtml(d.txHash)+'</code></p>' : ''}${d.status === 'pending_verification' && d.network === 'TON' && d.asset === 'TON' ? '<button type="button" class="btn btn-outline" data-deposit-verify="'+escapeHtml(d.id)+'" style="margin-top:8px;">Проверить ещё раз</button>' : ''}</article>`).join('');
+    const html = (data.deposits || []).map(d => `<article style="padding:12px;border:1px solid var(--border);border-radius:9px;background:rgba(0,0,0,.12);"><strong>${escapeHtml(d.asset === 'TON' ? 'GRAM' : d.asset)} · ${escapeHtml(depositNetworkLabel(d.network))} — ${escapeHtml(d.paymentAmount || d.amount)} к оплате</strong><span style="margin-left:8px;color:var(--text-muted);font-size:.8rem;">${escapeHtml(depositStatusLabel(d.status))}</span>${d.txHash ? '<p><code style="overflow-wrap:anywhere;">'+escapeHtml(d.txHash)+'</code></p>' : ''}${d.status === 'pending_verification' ? '<button type="button" class="btn btn-outline" data-deposit-verify="'+escapeHtml(d.id)+'" style="margin-top:8px;">Проверить ещё раз</button>' : ''}</article>`).join('');
     list.insertAdjacentHTML('beforeend', html);
     userDepositsBefore = data.nextBefore || null;
     button.style.display = userDepositsBefore ? '' : 'none';
@@ -667,23 +670,23 @@ async function loadDepositPanel() {
     const historyQuery = new URLSearchParams({ limit: '50' });
     appendDepositFilters(historyQuery, 'userDeposit');
     const [config, data] = await Promise.all([apiRequest('/api/settings'), apiRequest('/api/deposits?' + historyQuery.toString())]);
-    const tonBalance = (data.balances || []).find(balance => balance.asset === 'TON');
-    const tonAtomic = BigInt(tonBalance?.amountAtomic || '0');
-    const tonWhole = tonAtomic / 1000000000n;
-    const tonFraction = (tonAtomic % 1000000000n).toString().padStart(9, '0').replace(/0+$/, '');
     const balanceNode = document.getElementById('accountDepositBalances');
-    if (balanceNode) balanceNode.textContent = 'Баланс GRAM: ' + tonWhole.toString() + (tonFraction ? '.' + tonFraction : '') + ' GRAM';
+    if (balanceNode) {
+      const labels = { TON: 'GRAM', SOL: 'SOL', ETH: 'ETH', BNB: 'BNB', TRX: 'TRX', USDT: 'USDT', USDC: 'USDC' }, scale = 10n ** 18n;
+      const rows = (data.balances || []).map(balance => { const atomic = BigInt(String(balance.amountAtomic || '0')), whole = atomic / scale, fraction = (atomic % scale).toString().padStart(18, '0').replace(/0+$/, ''); return { atomic, label: labels[balance.asset] || balance.asset, amount: whole.toString() + (fraction ? '.' + fraction : '') }; }).filter(balance => balance.atomic > 0n);
+      balanceNode.textContent = rows.length ? 'Баланс: ' + rows.map(balance => balance.label + ' — ' + balance.amount + ' ' + balance.label).join(' · ') : 'Баланс: пока нет зачисленных средств';
+    }
     const wallets = (Array.isArray(config.depositWallets) ? config.depositWallets : []).filter(w => w.enabled);
     const assetSelect = document.getElementById('depositAssetSelect');
     const networkSelect = document.getElementById('depositNetworkSelect');
     const pairs = [...new Map(wallets.map(w => [w.asset + ':' + w.network, w])).values()];
     const assets = [...new Set(pairs.map(w => w.asset))];
     const selectedAsset = assets.includes(assetSelect.value) ? assetSelect.value : (assets[0] || '');
-    assetSelect.innerHTML = assets.map(asset => '<option value="' + escapeHtml(asset) + '">' + escapeHtml(asset) + '</option>').join('');
+    assetSelect.innerHTML = assets.map(asset => '<option value="' + escapeHtml(asset) + '">' + escapeHtml(depositAssetLabel(asset)) + '</option>').join('');
     assetSelect.value = selectedAsset;
     const networks = pairs.filter(w => w.asset === selectedAsset);
     const selectedNetwork = networks.some(w => w.network === networkSelect.value) ? networkSelect.value : (networks[0]?.network || '');
-    networkSelect.innerHTML = networks.map(w => '<option value="' + escapeHtml(w.network) + '">' + escapeHtml(w.network) + '</option>').join('');
+    networkSelect.innerHTML = networks.map(w => '<option value="' + escapeHtml(w.network) + '">' + escapeHtml(depositNetworkLabel(w.network)) + '</option>').join('');
     networkSelect.value = selectedNetwork;
     const create = document.getElementById('depositCreateBtn');
     create.disabled = pairs.length === 0;
@@ -695,7 +698,7 @@ async function loadDepositPanel() {
         ${d.memo ? '<p style="font-size:.78rem;color:var(--text-muted);margin:8px 0 3px;">Memo / комментарий — обязательно укажите</p><code style="display:block;overflow-wrap:anywhere;user-select:all;">'+escapeHtml(d.memo)+'</code>' : ''}
         ${d.txHash ? '<p style="font-size:.78rem;color:var(--text-muted);margin:8px 0 3px;">Хэш транзакции</p><code style="display:block;overflow-wrap:anywhere;">'+escapeHtml(d.txHash)+'</code>' : ''}
         ${d.status === 'awaiting_payment' ? '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;"><input data-deposit-hash="'+escapeHtml(d.id)+'" maxlength="160" placeholder="Хэш транзакции" style="flex:1;min-width:190px;padding:9px;background:rgba(255,255,255,.06);border:1px solid var(--border);border-radius:8px;color:var(--text);"><button type="button" class="btn btn-outline" data-deposit-submit="'+escapeHtml(d.id)+'">Я оплатил</button></div>' : ''}
-         ${d.status === 'pending_verification' ? '<p style="font-size:.78rem;color:var(--warning,#f0b44d);margin:8px 0 0;">Платёж ожидает независимой проверки. Баланс пока не пополнен.</p>' + (d.network === 'TON' && d.asset === 'TON' ? '<button type="button" class="btn btn-outline" data-deposit-verify="'+escapeHtml(d.id)+'" style="margin-top:8px;">Проверить ещё раз</button>' : '') : ''}
+         ${d.status === 'pending_verification' ? '<p style="font-size:.78rem;color:var(--warning,#f0b44d);margin:8px 0 0;">Платёж ожидает независимой проверки. Баланс пока не пополнен.</p>' + '<button type="button" class="btn btn-outline" data-deposit-verify="'+escapeHtml(d.id)+'" style="margin-top:8px;">Проверить ещё раз</button>' : ''}
          ${d.status === 'verified' ? '<p style="font-size:.78rem;color:var(--success,#55c98a);margin:8px 0 0;">Платёж подтверждён, средства зачислены.</p>' : ''}
       </article>`).join('') || '<p class="empty-state">Заявок на пополнение пока нет.</p>';
     userDepositsBefore = data.nextBefore || null;
@@ -1728,7 +1731,7 @@ function setupAdmin() {
     const decimalsInput = String(document.getElementById('depositWalletDecimals')?.value ?? '').trim();
     const decimals = decimalsInput === '' ? NaN : Number(decimalsInput);
     if (!isValidAddressForNetwork(address, network)) { showToast('Адрес не соответствует выбранной сети: ' + networkAddressHint(network), 'error'); return; }
-    if (['TON','SOL','ETH','BNB','BASE'].includes(network) && ['USDT','USDC'].includes(asset)) {
+    if (['TON','SOL','ETH','BNB','BASE','TRX'].includes(network) && ['USDT','USDC'].includes(asset)) {
       if (!isValidAddressForNetwork(tokenAddress, network)) {
         showToast(network === 'SOL' ? 'Укажите корректный SPL mint Solana' : network === 'TON' ? 'Укажите корректный Jetton master-контракт GRAM' : network === 'TRX' ? 'Укажите корректный TRC-20 contract TRON' : 'Укажите корректный ERC-20 contract', 'error');
         return;
@@ -1738,7 +1741,7 @@ function setupAdmin() {
     const wallets = settings.depositWallets || [];
     if (wallets.some(item => item.network === network && item.asset === asset)) { showToast('Для этого актива и сети адрес уже добавлен', 'error'); return; }
     if (wallets.length >= 30) { showToast('Можно добавить не более 30 адресов', 'error'); return; }
-    wallets.push({ network, asset, address, ...(tokenAddress && ['TON','SOL','ETH','BNB','BASE'].includes(network) && ['USDT','USDC'].includes(asset) ? { tokenAddress, decimals } : {}), enabled: true });
+    wallets.push({ network, asset, address, ...(tokenAddress && ['TON','SOL','ETH','BNB','BASE','TRX'].includes(network) && ['USDT','USDC'].includes(asset) ? { tokenAddress, decimals } : {}), enabled: true });
     settings.depositWallets = wallets;
     document.getElementById('depositWalletAddress').value = '';
     if (document.getElementById('depositWalletTokenAddress')) document.getElementById('depositWalletTokenAddress').value = '';
@@ -1799,7 +1802,7 @@ function renderDepositWallets() {
   const networkNames = { TON: 'GRAM', SOL: 'Solana', TRX: 'TRON', ETH: 'Ethereum', BNB: 'BNB Smart Chain', BASE: 'Base' };
   container.innerHTML = wallets.map((wallet, index) => '<div style="display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:10px;align-items:center;padding:10px;border:1px solid var(--border);border-radius:8px;">' +
     '<input type="checkbox" data-wallet-enabled="' + index + '"' + (wallet.enabled !== false ? ' checked' : '') + ' aria-label="Включить адрес">' +
-    '<div style="min-width:0;"><strong>' + escapeHtml(wallet.asset) + ' · ' + escapeHtml(networkNames[wallet.network] || wallet.network) + '</strong><div style="font-family:monospace;font-size:.76rem;overflow-wrap:anywhere;color:var(--text-muted);">' + escapeHtml(wallet.address) + '</div>' + (wallet.tokenAddress ? '<div style="font-size:.75rem;color:var(--text-muted);overflow-wrap:anywhere;">Mint / Master: ' + escapeHtml(wallet.tokenAddress) + ' · decimals: ' + escapeHtml(wallet.decimals) + '</div>' : (['TON','SOL','ETH','BNB','BASE'].includes(wallet.network) && ['USDT','USDC'].includes(wallet.asset) ? '<div style="font-size:.75rem;color:var(--danger);">Не задан token contract / mint</div>' : '')) + '</div>' +
+    '<div style="min-width:0;"><strong>' + escapeHtml(depositAssetLabel(wallet.asset)) + ' · ' + escapeHtml(networkNames[wallet.network] || wallet.network) + '</strong><div style="font-family:monospace;font-size:.76rem;overflow-wrap:anywhere;color:var(--text-muted);">' + escapeHtml(wallet.address) + '</div>' + (wallet.tokenAddress ? '<div style="font-size:.75rem;color:var(--text-muted);overflow-wrap:anywhere;">Mint / Master: ' + escapeHtml(wallet.tokenAddress) + ' · decimals: ' + escapeHtml(wallet.decimals) + '</div>' : (['TON','SOL','ETH','BNB','BASE','TRX'].includes(wallet.network) && ['USDT','USDC'].includes(wallet.asset) ? '<div style="font-size:.75rem;color:var(--danger);">Не задан token contract / mint</div>' : '')) + '</div>' +
     '<button type="button" class="btn btn-outline" data-wallet-remove="' + index + '" style="padding:5px 9px;">Удалить</button></div>').join('');
 }
 
@@ -1998,8 +2001,8 @@ function renderAdminTable() {
     <tr>
       <td>#${p.id}</td>
       <td>${escapeHtml(p.title)}</td>
-      <td>${getCategoryName(p.category)}${p.category === 'crypto' && getProductNetworks(p).length ? `<br><small style="color:var(--text-muted);">${getProductNetworks(p).join(', ')}</small>` : ''}</td>
-      <td>${p.special === 'usdt' ? 'от 5 GRAM' : (p.special === 'premium' ? 'от 1290 ₽' : (p.special === 'stars' ? 'от 75 ₽' : (formatPrice(p.price) + ' ₽' + (p.priceTon ? ' / ' + formatTon(p.priceTon) + ' GRAM' : ''))))}</td>
+      <td>${getCategoryName(p.category)}${p.category === 'crypto' && getProductNetworks(p).length ? `<br><small style="color:var(--text-muted);">${getProductNetworks(p).map(depositNetworkLabel).join(', ')}</small>` : ''}</td>
+      <td>${p.special === 'usdt' ? (() => { const x=getUsdtExchangeConfig(p); return 'от ' + formatTon(usdtToTon(x.minUsd,x)) + ' GRAM'; })() : (p.special === 'premium' ? 'от 1290 ₽' : (p.special === 'stars' ? 'от 75 ₽' : (formatPrice(p.price) + ' ₽' + (p.priceTon ? ' / ' + formatTon(p.priceTon) + ' GRAM' : ''))))}</td>
       <td>
         <span class="badge ${p.active ? 'badge-active' : 'badge-hidden'}">
           ${p.active ? 'Активен' : 'Скрыт'}
@@ -2034,9 +2037,12 @@ function openForm(product = null) {
   document.getElementById('productActive').value = product ? String(product.active) : 'true';
   document.getElementById('productDesc').value = product ? (product.description || '') : '';
   const selectedNetworks = product ? getProductNetworks(product) : [];
-  document.querySelectorAll('input[name="cryptoNetwork"]').forEach(input => {
-    input.checked = selectedNetworks.includes(input.value);
-  });
+  document.querySelectorAll('input[name="cryptoNetwork"]').forEach(input => { input.checked = selectedNetworks.includes(input.value); });
+  const exchangeConfig = getUsdtExchangeConfig(product), exchangeEnabledInput = document.getElementById('exchangeEnabled'), exchangeMinInput = document.getElementById('exchangeMinUsd'), exchangeBaseInput = document.getElementById('exchangeBaseTon'), exchangeRateInput = document.getElementById('exchangeRateTon');
+  if (exchangeEnabledInput) exchangeEnabledInput.checked = exchangeConfig.enabled;
+  if (exchangeMinInput) exchangeMinInput.value = String(exchangeConfig.minUsd);
+  if (exchangeBaseInput) exchangeBaseInput.value = String(exchangeConfig.baseGram);
+  if (exchangeRateInput) exchangeRateInput.value = String(exchangeConfig.rateGram);
   syncCryptoNetworkVisibility();
   
   // Image
@@ -2050,9 +2056,10 @@ function openForm(product = null) {
 }
 
 function syncCryptoNetworkVisibility() {
-  const group = document.getElementById('cryptoNetworksGroup');
-  const category = document.getElementById('productCategory');
+  const group = document.getElementById('cryptoNetworksGroup'), category = document.getElementById('productCategory'), exchangeBox = document.getElementById('cryptoExchangeSettings');
+  const editedProduct = editingId ? products.find(product => product.id === editingId) : null;
   if (group && category) group.style.display = category.value === 'crypto' ? 'block' : 'none';
+  if (exchangeBox) exchangeBox.style.display = category?.value === 'crypto' && editedProduct?.special === 'usdt' ? 'block' : 'none';
 }
 
 function closeForm() {
@@ -2065,15 +2072,11 @@ function closeForm() {
 }
 
 function updateImagePreview(src) {
-  const preview = document.getElementById('imagePreview');
-  const clearBtn = document.getElementById('clearImageBtn');
-  if (src) {
-    preview.innerHTML = `<img src="${src}" alt="preview">`;
-    clearBtn.style.display = 'inline-flex';
-  } else {
-    preview.innerHTML = '<span class="preview-placeholder">📷</span>';
-    clearBtn.style.display = 'none';
-  }
+  const preview = document.getElementById('imagePreview'), clearBtn = document.getElementById('clearImageBtn');
+  if (!preview || !clearBtn) return;
+  preview.replaceChildren();
+  if (src) { const image = document.createElement('img'); image.src = String(src); image.alt = 'preview'; preview.appendChild(image); clearBtn.style.display = 'inline-flex'; }
+  else { const placeholder = document.createElement('span'); placeholder.className = 'preview-placeholder'; placeholder.textContent = '📷'; preview.appendChild(placeholder); clearBtn.style.display = 'none'; }
 }
 
 function handleImageUpload(e) {
@@ -2180,6 +2183,13 @@ async function saveProduct(e) {
 
   const existing = editingId ? (products.find(p => p.id === editingId) || {}) : {};
   const payload = { ...existing, title, price, priceTon: isNaN(priceTon) ? null : priceTon, category, networks, active, description, image };
+  if (existing.special === 'usdt') {
+    if (category !== 'crypto') { showToast('Объявление обмена USDT должно оставаться в категории «Крипто».', 'error'); return; }
+    const exchangeEnabled = !!document.getElementById('exchangeEnabled')?.checked, exchangeMinUsd = Number(document.getElementById('exchangeMinUsd')?.value), exchangeBaseTon = Number(document.getElementById('exchangeBaseTon')?.value), exchangeRateTon = Number(document.getElementById('exchangeRateTon')?.value);
+    const minimumGram = Math.round((exchangeBaseTon + exchangeRateTon * exchangeMinUsd) * 100) / 100;
+    if (!Number.isSafeInteger(exchangeMinUsd) || exchangeMinUsd < 1 || exchangeMinUsd > 1_000_000 || !Number.isFinite(exchangeBaseTon) || exchangeBaseTon < 0 || exchangeBaseTon > 1_000_000 || Math.round(exchangeBaseTon * 100) !== exchangeBaseTon * 100 || !Number.isFinite(exchangeRateTon) || exchangeRateTon < 0.000001 || exchangeRateTon > 1000 || Math.round(exchangeRateTon * 1_000_000) !== exchangeRateTon * 1_000_000 || !Number.isFinite(minimumGram) || minimumGram <= 0) { showToast('Проверьте минимум USDT, базовую оплату GRAM и курс обмена.', 'error'); return; }
+    Object.assign(payload, { exchangeEnabled, exchangeMinUsd, exchangeBaseTon, exchangeRateTon });
+  }
   try {
     const endpoint = editingId ? `/api/products/${editingId}` : '/api/products';
     const method = editingId ? 'PUT' : 'POST';
@@ -2789,10 +2799,13 @@ function openProductModal(id) {
   }
 
   if (p.special === 'usdt') {
+    const exchange = getUsdtExchangeConfig(p);
+    if (!exchange.enabled) { body.innerHTML = '<p class="empty-state">Обмен GRAM → USDT временно отключён владельцем сайта.</p>'; return; }
+    const minimumGram = usdtToTon(exchange.minUsd, exchange);
     const enabledNetworks = getProductNetworks(p);
     body.innerHTML = `
       <h2 style="margin:0 0 4px;font-family:'Orbitron',sans-serif;text-align:center;font-size:1.25rem;">Обмен GRAM → USDT</h2>
-      <p style="color:var(--text-muted);text-align:center;margin:0 0 14px;font-size:0.9rem;">Оплата только в GRAM · минимум $${USDT_MIN_USD} USDT · сети: ${enabledNetworks.join(', ')}</p>
+      <p style="color:var(--text-muted);text-align:center;margin:0 0 14px;font-size:0.9rem;">Оплата только в GRAM · минимум $${exchange.minUsd} USDT · сети: ${enabledNetworks.join(', ')}</p>
 
       <div class="form-group" style="margin-bottom:12px;">
         <label>Пара (сеть получения USDT)</label>
@@ -2807,18 +2820,18 @@ function openProductModal(id) {
         <div style="background:rgba(255,255,255,0.05);border:1px solid var(--border);border-radius:12px;padding:12px;">
           <div style="font-size:0.75rem;color:var(--text-muted);margin-bottom:6px;">Вы отправляете</div>
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-            <input type="text" inputmode="decimal" id="usdtSendTon" value="5" maxlength="10"
+            <input type="text" inputmode="decimal" id="usdtSendTon" value="${minimumGram}" maxlength="10"
               style="width:100%;background:transparent;border:none;outline:none;color:#fff;font-size:1.35rem;font-weight:700;padding:0;">
             <div style="display:flex;align-items:center;gap:6px;background:rgba(0,136,204,0.2);border:1px solid rgba(0,136,204,0.45);border-radius:20px;padding:4px 10px;font-size:0.85rem;font-weight:600;white-space:nowrap;">
               ◆ GRAM
             </div>
           </div>
-          <div id="usdtSendHint" style="font-size:0.75rem;color:var(--text-muted);margin-top:6px;">к оплате в сети GRAM · мин. 5</div>
+          <div id="usdtSendHint" style="font-size:0.75rem;color:var(--text-muted);margin-top:6px;">к оплате в сети GRAM · мин. ${formatTon(minimumGram)}</div>
         </div>
         <div style="background:rgba(255,255,255,0.05);border:1px solid var(--border);border-radius:12px;padding:12px;">
           <div style="font-size:0.75rem;color:var(--text-muted);margin-bottom:6px;">Вы получаете</div>
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-            <input type="text" inputmode="numeric" id="usdtAmount" value="500" maxlength="8"
+            <input type="text" inputmode="numeric" id="usdtAmount" value="${exchange.minUsd}" maxlength="8"
               style="width:100%;background:transparent;border:none;outline:none;color:#fff;font-size:1.35rem;font-weight:700;padding:0;">
             <div id="usdtRecvBadge" style="display:flex;align-items:center;gap:6px;background:rgba(38,161,123,0.2);border:1px solid rgba(38,161,123,0.45);border-radius:20px;padding:4px 10px;font-size:0.8rem;font-weight:600;white-space:nowrap;">
               USDT
@@ -2829,7 +2842,7 @@ function openProductModal(id) {
       </div>
 
       <div style="background:rgba(255,255,255,0.04);border-radius:10px;padding:10px 12px;margin-bottom:12px;font-size:0.85rem;color:var(--text-muted);display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-        <span>Курс по объёму: <span id="usdtRateLine">$500 → 5 GRAM</span></span>
+        <span>Курс по объёму: <span id="usdtRateLine">$500 → ${formatTon(minimumGram)} GRAM</span></span>
         <span id="usdtPairLine" style="color:var(--accent);font-weight:600;">Пара не выбрана</span>
       </div>
 
@@ -2842,7 +2855,7 @@ function openProductModal(id) {
         <div id="usdtWalletHint" style="margin-top:6px;font-size:0.85rem;color:var(--text-muted);"></div>
       </div>
 
-      ${paymentBoxHtml('К оплате: <strong id="payBoxTonLabel">5 GRAM</strong>')}
+      ${paymentBoxHtml('К оплате: <strong id="payBoxTonLabel">${formatTon(minimumGram)} GRAM</strong>')}
       <button class="btn btn-primary" style="width:100%;margin-top:14px;" id="usdtBuyBtn" disabled>Выберите пару</button>
     `;
     document.getElementById('productModal').classList.add('open');
@@ -2907,27 +2920,27 @@ function openProductModal(id) {
 
     function syncFromUsd() {
       let usd = getCurrentUsd();
-      const ton = usd >= USDT_MIN_USD ? usdtToTon(usd) : usdtToTon(USDT_MIN_USD);
+      const ton = usd >= exchange.minUsd ? usdtToTon(usd, exchange) : usdtToTon(exchange.minUsd, exchange);
       if (editingField !== 'ton') {
-        sendTonEl.value = usd >= USDT_MIN_USD ? String(ton) : '';
+        sendTonEl.value = usd >= exchange.minUsd ? String(ton) : '';
       }
-      updatePayAndBtn(usd >= USDT_MIN_USD ? usd : 0, ton);
+      updatePayAndBtn(usd >= exchange.minUsd ? usd : 0, ton);
     }
 
     function syncFromTon() {
       let ton = getCurrentTon();
-      if (ton > 0 && ton < 5) ton = 5;
-      const usd = ton >= 5 ? tonToUsdt(ton) : USDT_MIN_USD;
+      if (ton > 0 && ton < minimumGram) ton = minimumGram;
+      const usd = ton >= minimumGram ? tonToUsdt(ton, exchange) : exchange.minUsd;
       if (editingField !== 'usd') {
-        amountEl.value = ton >= 5 ? String(usd) : '';
+        amountEl.value = ton >= minimumGram ? String(usd) : '';
       }
-      updatePayAndBtn(ton >= 5 ? usd : 0, ton >= 5 ? ton : usdtToTon(USDT_MIN_USD));
+      updatePayAndBtn(ton >= minimumGram ? usd : 0, ton >= minimumGram ? ton : usdtToTon(exchange.minUsd, exchange));
     }
 
     function updatePayAndBtn(usd, ton) {
-      if (rateLine) rateLine.textContent = `$${USDT_MIN_USD} → 5 GRAM · чем больше — тем выгоднее`;
+      if (rateLine) rateLine.textContent = `${exchange.minUsd} → ${formatTon(minimumGram)} GRAM · базовая оплата + курс`;
       const payLabel = document.getElementById('payBoxTonLabel');
-      const effectiveTon = usd >= USDT_MIN_USD ? usdtToTon(usd) : usdtToTon(USDT_MIN_USD);
+      const effectiveTon = usd >= exchange.minUsd ? usdtToTon(usd, exchange) : usdtToTon(exchange.minUsd, exchange);
       if (payLabel) payLabel.textContent = formatTon(effectiveTon);
       const box = document.getElementById('tonPayAmount');
       if (box) box.textContent = formatTon(effectiveTon);
@@ -2936,7 +2949,7 @@ function openProductModal(id) {
         buyBtn.textContent = `Обменять · ${formatTon(effectiveTon)} → USDT ${selectedNet}`;
         if (pairLine) pairLine.textContent = `GRAM → USDT (${selectedNet})`;
         if (recvBadge) recvBadge.textContent = `USDT · ${selectedNet}`;
-        if (recvHint) recvHint.textContent = selectedNet + ' · от $' + USDT_MIN_USD;
+        if (recvHint) recvHint.textContent = selectedNet + ' · от $' + exchange.minUsd;
       } else {
         buyBtn.disabled = true;
         buyBtn.textContent = 'Выберите пару';
@@ -2964,8 +2977,8 @@ function openProductModal(id) {
     amountEl.addEventListener('blur', () => {
       editingField = null;
       let usd = getCurrentUsd();
-      if (usd > 0 && usd < USDT_MIN_USD) {
-        amountEl.value = String(USDT_MIN_USD);
+      if (usd > 0 && usd < exchange.minUsd) {
+        amountEl.value = String(exchange.minUsd);
         syncFromUsd();
       }
     });
@@ -2983,10 +2996,10 @@ function openProductModal(id) {
     sendTonEl.addEventListener('blur', () => {
       editingField = null;
       let ton = getCurrentTon();
-      if (ton > 0 && ton < 5) {
-        sendTonEl.value = '5';
+      if (ton > 0 && ton < minimumGram) {
+        sendTonEl.value = String(minimumGram);
         syncFromTon();
-      } else if (ton >= 5) {
+      } else if (ton >= minimumGram) {
         // нормализуем до 2 знаков
         const t = Math.round(ton * 100) / 100;
         sendTonEl.value = String(t);
@@ -3021,15 +3034,15 @@ function openProductModal(id) {
       let usd = getCurrentUsd();
       let ton = getCurrentTon();
       // если пользователь ввёл GRAM — берём USD из формулы, и наоборот
-      if (ton >= 5 && (usd < USDT_MIN_USD || Math.abs(usdtToTon(usd) - ton) > 0.02)) {
-        usd = tonToUsdt(ton);
+      if (ton >= minimumGram && (usd < exchange.minUsd || Math.abs(usdtToTon(usd, exchange) - ton) > 0.02)) {
+        usd = tonToUsdt(ton, exchange);
         amountEl.value = String(usd);
       }
-      if (isNaN(usd) || usd < USDT_MIN_USD) {
-        showToast(`Минимум от $${USDT_MIN_USD} (5 GRAM)`, 'error');
+      if (isNaN(usd) || usd < exchange.minUsd) {
+        showToast(`Минимум от $${exchange.minUsd} (${formatTon(minimumGram)} GRAM)`, 'error');
         return;
       }
-      ton = usdtToTon(usd);
+      ton = usdtToTon(usd, exchange);
       const wallet = (walletEl.value || '').trim();
       if (!wallet) {
         showToast('Укажите адрес получателя USDT', 'error');
