@@ -155,8 +155,9 @@ test('updates preserve the existing SQLite database and owner identity', () => {
   const gitignore = read('.gitignore');
   assert.ok(server.includes("const DATA_DIR = path.join(ROOT, 'data');"));
   assert.ok(server.includes("new DatabaseSync(path.join(DATA_DIR, 'berserk-market.sqlite'))"));
-  assert.ok(gitignore.split(/\\r?\\n/).includes('.env'));
-  assert.ok(gitignore.split(/\\r?\\n/).includes('data/'));
+  const ignored = gitignore.replace(/\\r/g, '').split(String.fromCharCode(10)).map(line => line.trim());
+  assert.ok(ignored.includes('.env'));
+  assert.ok(ignored.includes('data/'));
   const start = server.indexOf('function bootstrapOwnerAccount() {');
   const end = server.indexOf('bootstrapOwnerAccount();', start);
   assert.ok(start >= 0 && end > start, 'owner bootstrap must remain explicit and stable');
