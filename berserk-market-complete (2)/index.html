@@ -105,11 +105,11 @@
             </div>
             <button type="button" id="depositCreateBtn" class="btn btn-primary" style="margin-top:10px;">Создать заявку на пополнение</button>
             <p id="depositPanelStatus" role="status" aria-live="polite" style="color:var(--text-muted);font-size:.8rem;margin:9px 0;">Загрузка способов пополнения…</p>
-            <div id="accountDepositBalances" style="padding:10px 12px;border:1px solid var(--border);border-radius:8px;margin-top:10px;font-size:.9rem;">Баланс GRAM: загрузка…</div>
+            <div id="accountDepositBalances" style="padding:10px 12px;border:1px solid var(--border);border-radius:8px;margin-top:10px;font-size:.9rem;">Балансы загружаются…</div>
             <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:8px;margin-top:12px;">
               <div><label for="userDepositPeriod">Период</label><select id="userDepositPeriod" style="width:100%;padding:8px;background:rgba(255,255,255,.06);color:var(--text);border:1px solid var(--border);border-radius:8px;"><option value="all">За всё время</option><option value="today">Сегодня</option><option value="yesterday">Вчера</option><option value="week">На этой неделе</option><option value="month">За месяц</option></select></div>
               <div><label for="userDepositState">Статусы</label><select id="userDepositState" multiple size="2" style="width:100%;padding:8px;background:rgba(255,255,255,.06);color:var(--text);border:1px solid var(--border);border-radius:8px;"><option value="successful">Успешные</option><option value="processing">В обработке</option><option value="rejected">Отклонённые</option></select></div>
-              <div><label for="userDepositNetwork">Сети</label><select id="userDepositNetwork" multiple size="3" style="width:100%;padding:8px;background:rgba(255,255,255,.06);color:var(--text);border:1px solid var(--border);border-radius:8px;"><option value="TON">GRAM</option><option value="SOL">Solana</option><option value="TRX">TRON</option><option value="ETH">Ethereum</option><option value="BNB">BNB Smart Chain</option><option value="BASE">Base</option></select></div>
+              <div><label for="userDepositNetwork">Сети</label><select id="userDepositNetwork" multiple size="3" style="width:100%;padding:8px;background:rgba(255,255,255,.06);color:var(--text);border:1px solid var(--border);border-radius:8px;"><option value="TON">TON</option><option value="SOL">Solana</option><option value="TRX">TRON</option><option value="ETH">Ethereum</option><option value="BNB">BNB Smart Chain</option><option value="BASE">Base</option></select></div>
             </div>
             <div id="depositRequestsList" style="display:grid;gap:10px;margin-top:12px;"></div>
             <button type="button" class="btn btn-outline" id="depositHistoryMoreBtn" style="display:none;margin-top:12px;">Загрузить ещё заявки</button>
@@ -158,7 +158,7 @@
                 <label for="accountEmailChangePassword" style="display:block;margin-bottom:5px;">Текущий пароль для подтверждения</label>
                 <input id="accountEmailChangePassword" type="password" maxlength="200" autocomplete="current-password" placeholder="Текущий пароль" style="width:100%;padding:9px 11px;background:rgba(255,255,255,.06);border:1px solid var(--border);border-radius:8px;color:var(--text);">
                 <label for="accountEmailChangeTotp" style="display:block;margin:8px 0 5px;">Код 2FA / резервный код, если включена</label>
-                <input id="accountEmailChangeTotp" type="text" maxlength="64" autocomplete="one-time-code" placeholder="Код 2FA (если включена)" style="width:100%;padding:9px 11px;background:rgba(255,255,255,.06);border:1px solid var(--border);border-radius:8px;color:var(--text);">
+                <input id="accountEmailChangeTotp" type="text" maxlength="64" autocomplete="one-time-code" placeholder="Код 2FA (если включена)" style="width:100%;padding:9px 11px;background:rgba(255,255,255,.06);border:1px solid var(--border);border-radius:8px;color:var(--text);" data-totp-optional hidden>
               </div>
             </div>
             <p id="accountEmailPending" role="status" aria-live="polite" style="color:var(--text-muted);font-size:.78rem;margin:10px 0;">Нет ожидающих запросов.</p>
@@ -171,7 +171,7 @@
               <input id="accountPasswordCurrent" type="password" autocomplete="current-password" maxlength="200" placeholder="Текущий пароль" style="width:100%;padding:9px 11px;background:rgba(255,255,255,.06);border:1px solid var(--border);border-radius:8px;color:var(--text);">
               <input id="accountPasswordNew" type="password" autocomplete="new-password" minlength="12" maxlength="200" placeholder="Новый пароль (12+ символов)" style="width:100%;padding:9px 11px;background:rgba(255,255,255,.06);border:1px solid var(--border);border-radius:8px;color:var(--text);">
               <input id="accountPasswordConfirm" type="password" autocomplete="new-password" minlength="12" maxlength="200" placeholder="Повторите новый пароль" style="width:100%;padding:9px 11px;background:rgba(255,255,255,.06);border:1px solid var(--border);border-radius:8px;color:var(--text);">
-              <input id="accountPasswordTotp" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="64" placeholder="Код 2FA / резервный, если включена" style="width:100%;padding:9px 11px;background:rgba(255,255,255,.06);border:1px solid var(--border);border-radius:8px;color:var(--text);">
+              <input id="accountPasswordTotp" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="64" placeholder="Код 2FA / резервный, если включена" style="width:100%;padding:9px 11px;background:rgba(255,255,255,.06);border:1px solid var(--border);border-radius:8px;color:var(--text);" data-totp-optional hidden>
             </div>
             <label style="display:flex;align-items:flex-start;gap:8px;margin:12px 0;color:var(--text-muted);font-size:.82rem;">
               <input id="accountPasswordRevokeOthers" type="checkbox" style="margin-top:3px;">
@@ -199,7 +199,7 @@
               </div>
               <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
                 <input id="accountLoginLockPassword" type="password" autocomplete="current-password" placeholder="Текущий пароль" style="max-width:190px;padding:9px 11px;background:rgba(255,255,255,.06);border:1px solid var(--border);border-radius:8px;color:var(--text);">
-                <input id="accountLoginLockTotpCode" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="Код 2FA, если включена" style="max-width:190px;padding:9px 11px;background:rgba(255,255,255,.06);border:1px solid var(--border);border-radius:8px;color:var(--text);">
+                <input id="accountLoginLockTotpCode" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="Код 2FA, если включена" style="max-width:190px;padding:9px 11px;background:rgba(255,255,255,.06);border:1px solid var(--border);border-radius:8px;color:var(--text);" data-totp-optional hidden>
                 <button type="button" id="accountLoginLockBtn" class="btn btn-outline">Загрузка…</button>
               </div>
             </div>
@@ -240,7 +240,7 @@
               </div>
               <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
                 <input id="sessionRenewalPassword" type="password" autocomplete="current-password" placeholder="Текущий пароль" style="max-width:190px;padding:9px 11px;background:rgba(255,255,255,.06);border:1px solid var(--border);border-radius:8px;color:var(--text);">
-                <input id="sessionRenewalTotpCode" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="Код 2FA, если включена" style="max-width:190px;padding:9px 11px;background:rgba(255,255,255,.06);border:1px solid var(--border);border-radius:8px;color:var(--text);">
+                <input id="sessionRenewalTotpCode" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="Код 2FA, если включена" style="max-width:190px;padding:9px 11px;background:rgba(255,255,255,.06);border:1px solid var(--border);border-radius:8px;color:var(--text);" data-totp-optional hidden>
                 <button type="button" id="sessionRenewalBtn" class="btn btn-outline">Продлить на 30 дней</button>
               </div>
             </div>            <p id="securitySessionsStatus" role="status" aria-live="polite" style="color:var(--text-muted);font-size:.82rem;margin:12px 0;">Загрузка списка устройств…</p>
@@ -329,10 +329,10 @@
               <p style="color:var(--text-muted);font-size:.86rem;margin:0 0 12px;">Добавляйте отдельный адрес для каждой пары «актив + сеть». Автопроверка депозитов подключается отдельно для каждой сети.</p>
               <div id="depositWalletList" style="display:grid;gap:9px;margin-bottom:14px;"></div>
               <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:9px;align-items:end;">
-                <div class="form-group" style="margin:0;"><label for="depositWalletAsset">Актив</label><select id="depositWalletAsset" style="width:100%;"><option>USDT</option><option>USDC</option><option value="TON">GRAM</option><option>SOL</option><option>ETH</option><option>BNB</option><option>TRX</option></select></div>
-                <div class="form-group" style="margin:0;"><label for="depositWalletNetwork">Сеть</label><select id="depositWalletNetwork" style="width:100%;"><option value="TON">GRAM</option><option value="SOL">Solana</option><option value="TRX">TRON</option><option value="ETH">Ethereum</option><option value="BNB">BNB Smart Chain</option><option value="BASE">Base</option></select></div>
+                <div class="form-group" style="margin:0;"><label for="depositWalletAsset">Актив</label><select id="depositWalletAsset" style="width:100%;"><option>USDT</option><option>USDC</option><option value="GRAM">GRAM (нативный)</option><option value="TON">TON (старые записи)</option><option>SOL</option><option>ETH</option><option>BNB</option><option>TRX</option></select></div>
+                <div class="form-group" style="margin:0;"><label for="depositWalletNetwork">Сеть</label><select id="depositWalletNetwork" style="width:100%;"><option value="TON">TON</option><option value="SOL">Solana</option><option value="TRX">TRON</option><option value="ETH">Ethereum</option><option value="BNB">BNB Smart Chain</option><option value="BASE">Base</option></select></div>
                 <div class="form-group" style="margin:0;grid-column:span 2;"><label for="depositWalletAddress">Адрес кошелька</label><input id="depositWalletAddress" type="text" spellcheck="false" autocomplete="off" placeholder="Вставь адрес кошелька" style="width:100%;font-family:monospace;font-size:.82rem;"></div>
-                <div id="depositTokenConfig" style="display:none;grid-column:span 2;grid-template-columns:minmax(0,2fr) minmax(100px,1fr);gap:9px;"><div class="form-group" style="margin:0;"><label for="depositWalletTokenAddress">Jetton master (GRAM) / SPL mint (Solana) / ERC-20 (EVM) / TRC-20 (TRON)</label><input id="depositWalletTokenAddress" type="text" spellcheck="false" autocomplete="off" placeholder="Адрес mint Solana или master-контракт GRAM" style="width:100%;font-family:monospace;font-size:.82rem;"></div><div class="form-group" style="margin:0;"><label for="depositWalletDecimals">Decimals</label><input id="depositWalletDecimals" type="number" min="0" max="18" step="1" value="6" style="width:100%;"></div></div>
+                <div id="depositTokenConfig" style="display:none;grid-column:span 2;grid-template-columns:minmax(0,2fr) minmax(100px,1fr);gap:9px;"><div class="form-group" style="margin:0;"><label for="depositWalletTokenAddress">Jetton master USDT (TON) / SPL mint (Solana) / ERC-20 (EVM) / TRC-20 (TRON)</label><input id="depositWalletTokenAddress" type="text" spellcheck="false" autocomplete="off" placeholder="Адрес mint Solana или master-контракт GRAM" style="width:100%;font-family:monospace;font-size:.82rem;"></div><div class="form-group" style="margin:0;"><label for="depositWalletDecimals">Decimals</label><input id="depositWalletDecimals" type="number" min="0" max="18" step="1" value="6" style="width:100%;"></div></div>
               </div>
               <div style="display:flex;gap:9px;flex-wrap:wrap;margin-top:10px;">
                 <button type="button" id="addDepositWalletBtn" class="btn btn-outline">Добавить адрес</button>
@@ -363,7 +363,7 @@
             <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:8px;margin-top:12px;">
               <div><label for="adminDepositPeriod">Период</label><select id="adminDepositPeriod" style="width:100%;padding:8px;background:rgba(255,255,255,.06);color:var(--text);border:1px solid var(--border);border-radius:8px;"><option value="all">За всё время</option><option value="today">Сегодня</option><option value="yesterday">Вчера</option><option value="week">На этой неделе</option><option value="month">За месяц</option></select></div>
               <div><label for="adminDepositState">Статус (можно несколько)</label><select id="adminDepositState" multiple size="2" style="width:100%;padding:8px;background:rgba(255,255,255,.06);color:var(--text);border:1px solid var(--border);border-radius:8px;"><option value="successful">Успешные</option><option value="processing">В обработке</option><option value="rejected">Отклонённые</option></select></div>
-              <div><label for="adminDepositNetwork">Сеть (можно несколько)</label><select id="adminDepositNetwork" multiple size="3" style="width:100%;padding:8px;background:rgba(255,255,255,.06);color:var(--text);border:1px solid var(--border);border-radius:8px;"><option value="TON">GRAM</option><option value="SOL">Solana</option><option value="TRX">TRON</option><option value="ETH">Ethereum</option><option value="BNB">BNB Smart Chain</option><option value="BASE">Base</option></select></div>
+              <div><label for="adminDepositNetwork">Сеть (можно несколько)</label><select id="adminDepositNetwork" multiple size="3" style="width:100%;padding:8px;background:rgba(255,255,255,.06);color:var(--text);border:1px solid var(--border);border-radius:8px;"><option value="TON">TON</option><option value="SOL">Solana</option><option value="TRX">TRON</option><option value="ETH">Ethereum</option><option value="BNB">BNB Smart Chain</option><option value="BASE">Base</option></select></div>
             </div>
             <div id="adminDepositsStatus" role="status" style="margin-top:12px;color:var(--text-muted);font-size:.9rem;">История ещё не загружена.</div>
             <div class="admin-table-wrap" style="margin-top:12px;">
@@ -441,7 +441,7 @@
                   <label class="crypto-network-choice"><input type="checkbox" name="cryptoNetwork" value="ETH"> Ethereum (ETH)</label>
                   <label class="crypto-network-choice"><input type="checkbox" name="cryptoNetwork" value="BNB"> BNB Smart Chain (BNB)</label>
                   <label class="crypto-network-choice"><input type="checkbox" name="cryptoNetwork" value="TRX"> TRON (TRX)</label>
-                  <label class="crypto-network-choice"><input type="checkbox" name="cryptoNetwork" value="TON"> GRAM</label>
+                  <label class="crypto-network-choice"><input type="checkbox" name="cryptoNetwork" value="TON"> TON</label>
                   <label class="crypto-network-choice"><input type="checkbox" name="cryptoNetwork" value="BASE"> Base</label>
                 </div>
                 <p class="form-hint" style="margin:8px 0 0;">Покупатель увидит только отмеченные сети. Адрес проверяется по формату сети.</p>
