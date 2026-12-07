@@ -637,11 +637,29 @@ async function requestAccountPasswordReset() {
 function depositStatusLabel(status) {
   return ({ awaiting_payment: 'Ожидает перевода', pending_verification: 'Хэш отправлен — ожидает проверки', credited: 'Зачислено', rejected: 'Отклонено', expired: 'Истекла' })[status] || status;
 }
+let userDepositsBefore = null;
+async function loadMoreUserDeposits() {
+  const button = document.getElementById('depositHistoryMoreBtn');
+  const list = document.getElementById('depositRequestsList');
+  if (!button || !list || !userDepositsBefore) return;
+  button.disabled = true;
+  try {
+    const query = new URLSearchParams({ limit: '50', before: JSON.stringify(userDepositsBefore) });
+    const data = await apiRequest('/api/deposits?' + query.toString());
+    const html = (data.deposits || []).map(d => `<article style="padding:12px;border:1px solid var(--border);border-radius:9px;background:rgba(0,0,0,.12);"><strong>${escapeHtml(d.asset)} · ${escapeHtml(d.network)} — ${escapeHtml(d.paymentAmount || d.amount)} к оплате</strong><span style="margin-left:8px;color:var(--text-muted);font-size:.8rem;">${escapeHtml(depositStatusLabel(d.status))}</span>${d.txHash ? '<p><code style="overflow-wrap:anywhere;">'+escapeHtml(d.txHash)+'</code></p>' : ''}</article>`).join('');
+    list.insertAdjacentHTML('beforeend', html);
+    userDepositsBefore = data.nextBefore || null;
+    button.style.display = userDepositsBefore ? '' : 'none';
+  } catch (error) { showToast(error.message || 'Не удалось загрузить историю', 'error'); }
+  finally { button.disabled = false; }
+}
+
 async function loadDepositPanel() {
   const status = document.getElementById('depositPanelStatus');
   const list = document.getElementById('depositRequestsList');
   if (!currentUser || !status || !list) return;
   try {
+    userDepositsBefore = null;
     const [config, data] = await Promise.all([apiRequest('/api/settings'), apiRequest('/api/deposits')]);
     const wallets = (Array.isArray(config.depositWallets) ? config.depositWallets : []).filter(w => w.enabled);
     const assetSelect = document.getElementById('depositAssetSelect');
@@ -667,6 +685,9 @@ async function loadDepositPanel() {
         ${d.status === 'awaiting_payment' ? '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;"><input data-deposit-hash="'+escapeHtml(d.id)+'" maxlength="160" placeholder="Хэш транзакции" style="flex:1;min-width:190px;padding:9px;background:rgba(255,255,255,.06);border:1px solid var(--border);border-radius:8px;color:var(--text);"><button type="button" class="btn btn-outline" data-deposit-submit="'+escapeHtml(d.id)+'">Я оплатил</button></div>' : ''}
         ${d.status === 'pending_verification' ? '<p style="font-size:.78rem;color:var(--warning,#f0b44d);margin:8px 0 0;">Платёж ещё не проверен. Баланс не пополнен.</p>' : ''}
       </article>`).join('') || '<p class="empty-state">Заявок на пополнение пока нет.</p>';
+    userDepositsBefore = data.nextBefore || null;
+    const historyMore = document.getElementById('depositHistoryMoreBtn');
+    if (historyMore) historyMore.style.display = userDepositsBefore ? '' : 'none';
   } catch (error) {
     status.textContent = error.message || 'Не удалось загрузить пополнения.';
   }
@@ -703,6 +724,7 @@ async function submitDepositHash(id, button) {
 }
 function setupAccount() {
   document.getElementById('depositCreateBtn')?.addEventListener('click', createDepositRequest);
+  document.getElementById('depositHistoryMoreBtn')?.addEventListener('click', loadMoreUserDeposits);
   document.getElementById('depositAssetSelect')?.addEventListener('change', loadDepositPanel);
   document.getElementById('depositNetworkSelect')?.addEventListener('change', () => {});
   document.getElementById('depositRequestsList')?.addEventListener('click', event => {
@@ -1818,7 +1840,7 @@ async function loadAdminDeposits(reset = true) {
   status.textContent = 'Загрузка истории пополнений…';
   try {
     const query = new URLSearchParams({ limit: '50' });
-    if (adminDepositsBefore) query.set('before', String(adminDepositsBefore));
+    if (adminDepositsBefore) query.set('before', JSON.stringify(adminDepositsBefore));
     const result = await apiRequest('/api/admin/deposits?' + query.toString());
     const deposits = Array.isArray(result.deposits) ? result.deposits : [];
     const rows = deposits.map(d => '<tr><td>' + escapeHtml(formatSecurityDate(d.createdAt)) + '</td><td>#' + Number(d.userId) + (d.email ? '<div style="color:var(--text-muted);font-size:.8rem;">' + escapeHtml(d.email) + '</div>' : '') + '</td><td>' + escapeHtml(d.asset) + '</td><td>' + escapeHtml(d.network) + '</td><td>' + escapeHtml(d.paymentAmount || d.amount) + '</td><td>' + escapeHtml(d.status) + '</td><td style="max-width:180px;overflow-wrap:anywhere;">' + escapeHtml(d.txHash || '—') + '</td></tr>').join('');
