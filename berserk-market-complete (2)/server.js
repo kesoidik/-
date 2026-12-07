@@ -899,7 +899,7 @@ function depositAssetDecimals(network, asset) {
   throw Object.assign(new Error('Точность этого актива пока не настроена'), { status: 400 });
 }
 function decimalAmountToAtomic(value, decimals) {
-  const match = String(value).match(/^(0|[1-9][0-9]{0,11})(?:\\.([0-9]{1,18}))?$/);
+  const match = String(value).match(/^(0|[1-9][0-9]{0,11})(?:\.([0-9]{1,18}))?$/);
   if (!match || (match[2] || '').length > decimals) throw Object.assign(new Error('Сумма содержит слишком много знаков после запятой для этого актива'), { status: 400 });
   const scale = 10n ** BigInt(decimals);
   const fraction = (match[2] || '').padEnd(decimals, '0');
