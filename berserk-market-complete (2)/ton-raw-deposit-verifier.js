@@ -57,6 +57,133 @@ function decodeJettonTransferNotification(message) {
   }
 }
 
+function decodeTonStackAddress(record) {
+  if (!record || !['slice', 'cell'].includes(record.type)) return null;
+  const encoded = record.slice || record.cell;
+  if (typeof encoded !== 'string' || !encoded.trim() || encoded.length > 20000) return null;
+  const candidates = [
+    Buffer.from(encoded.replace(/-/g, '+').replace(/_/g, '/'), 'base64'),
+    /^[a-f0-9]+$/i.test(encoded) && encoded.length % 2 === 0 ? Buffer.from(encoded, 'hex') : null
+  ].filter(Boolean);
+  for (const bytes of candidates) {
+    try {
+      const cells = Cell.fromBoc(bytes);
+      if (cells.length !== 1) continue;
+      const address = cells[0].beginParse().loadAddress();
+      if (address) return address.toRawString();
+    } catch {}
+  }
+  return null;
+}
+
+function traceHasMessagePath(transactions, fromHash, toHash) {
+  const entries = Object.entries(transactions || {});
+  const byIncomingHash = new Map();
+  for (const [key, transaction] of entries) {
+    const incomingHash = tonHashToHex(transaction?.in_msg?.hash);
+    const transactionHash = tonHashToHex(transaction?.hash || key);
+    if (incomingHash && transactionHash) byIncomingHash.set(incomingHash, transactionHash);
+  }
+  const byHash = new Map(entries.map(([key, transaction]) => [
+    tonHashToHex(transaction?.hash || key),
+    transaction
+  ]));
+  const start = tonHashToHex(fromHash);
+  const target = tonHashToHex(toHash);
+  if (!start || !target) return false;
+  if (start === target) return byHash.has(start);
+  const queue = [start];
+  const visited = new Set(queue);
+  while (queue.length) {
+    const currentHash = queue.shift();
+    const transaction = byHash.get(currentHash);
+    if (!transaction) continue;
+    for (const message of Array.isArray(transaction.out_msgs) ? transaction.out_msgs : []) {
+      const nextHash = byIncomingHash.get(tonHashToHex(message?.hash));
+      if (!nextHash || visited.has(nextHash)) continue;
+      if (nextHash === target) return true;
+      visited.add(nextHash);
+      queue.push(nextHash);
+    }
+  }
+  return false;
+}
+
+function verifyJettonNotificationTrace(trace, deposit, jettonWalletAddress, canonicalizeAddress) {
+  const traceState = trace?.trace_state || trace?.trace_info?.trace_state;
+  const pendingMessages = trace?.trace_info?.pending_messages ?? trace?.pending_messages ?? 0;
+  if (!trace || traceState !== 'complete' || trace.is_incomplete === true
+      || trace.emulated === true || Number(pendingMessages) !== 0 || trace.warning) {
+    return { verified: false, reason: 'trace_incomplete' };
+  }
+  const transactions = trace.transactions;
+  if (!transactions || typeof transactions !== 'object' || Array.isArray(transactions)) {
+    return { verified: false, reason: 'transactions_missing' };
+  }
+  const submittedHash = tonHashToHex(deposit?.tx_hash);
+  const expectedOwner = canonicalizeAddress(deposit?.wallet_address);
+  const expectedJettonWallet = canonicalizeAddress(jettonWalletAddress);
+  const decimals = Number(deposit?.asset_decimals);
+  if (!submittedHash || !expectedOwner || !expectedJettonWallet
+      || !Number.isInteger(decimals) || decimals < 0 || decimals > 18 || !deposit?.memo) {
+    return { verified: false, reason: 'deposit_data_invalid' };
+  }
+  let expectedAmount;
+  let minTime;
+  try {
+    expectedAmount = decimalToAtomic(deposit.payment_amount || deposit.amount, decimals);
+    minTime = Math.floor(Number(deposit.created_at) / 1000) - 60;
+    if (expectedAmount <= 0n || !Number.isFinite(minTime)) throw new Error('invalid deposit');
+  } catch {
+    return { verified: false, reason: 'deposit_data_invalid' };
+  }
+
+  const entries = Object.entries(transactions);
+  const submittedEntry = entries.find(([key, tx]) =>
+    tonHashToHex(key) === submittedHash || tonHashToHex(tx?.hash) === submittedHash
+  );
+  if (!submittedEntry) return { verified: false, reason: 'submitted_transaction_missing' };
+  const [submittedKey, submittedTx] = submittedEntry;
+  const submittedTxHash = tonHashToHex(submittedTx?.hash || submittedKey);
+  const submittedTime = Number(submittedTx?.utime ?? submittedTx?.now ?? 0);
+  if (submittedTxHash !== submittedHash || !successfulOrdinaryTransaction(submittedTx)
+      || !Number.isFinite(submittedTime) || submittedTime < minTime) {
+    return { verified: false, reason: 'submitted_transaction_not_successful' };
+  }
+
+  for (const [recipientKey, recipientTx] of entries) {
+    const incoming = recipientTx?.in_msg;
+    const recipientHash = tonHashToHex(recipientTx?.hash || recipientKey);
+    const recipientAddress = canonicalizeAddress(accountAddress(recipientTx) || '');
+    const recipientTime = Number(recipientTx?.utime ?? recipientTx?.now ?? 0);
+    if (!recipientHash || recipientAddress !== expectedOwner
+        || !successfulOrdinaryTransaction(recipientTx)
+        || !Number.isFinite(recipientTime) || recipientTime < minTime
+        || recipientTime < submittedTime
+        || (Array.isArray(recipientTx.out_msgs) && recipientTx.out_msgs.length !== 0)
+        || incoming?.bounced === true
+        || canonicalizeAddress(incoming?.source || '') !== expectedJettonWallet
+        || canonicalizeAddress(incoming?.destination || '') !== expectedOwner) {
+      continue;
+    }
+    const notification = decodeJettonTransferNotification(incoming);
+    if (!notification || notification.amount !== expectedAmount.toString()
+        || notification.memo !== String(deposit.memo)
+        || !canonicalizeAddress(notification.sender)) {
+      continue;
+    }
+    if (!traceHasMessagePath(transactions, submittedHash, recipientHash)) continue;
+    return {
+      verified: true,
+      senderTransactionHash: submittedHash,
+      recipientTransactionHash: recipientHash,
+      jettonWalletAddress: expectedJettonWallet,
+      amountAtomic: expectedAmount.toString()
+    };
+  }
+  return { verified: false, reason: 'matching_jetton_notification_not_found' };
+}
+
 function accountAddress(transaction) {
   const candidates = [
     transaction?.account,
@@ -173,4 +300,4 @@ function verifyNativeGramTrace(trace, deposit, canonicalizeAddress) {
   return { verified: false, reason: 'matching_successful_transfer_not_found' };
 }
 
-module.exports = { tonHashToHex, decodeTonTextComment, decodeJettonTransferNotification, successfulOrdinaryTransaction, decimalToAtomic, verifyNativeGramTrace };
+module.exports = { tonHashToHex, decodeTonTextComment, decodeJettonTransferNotification, decodeTonStackAddress, traceHasMessagePath, verifyJettonNotificationTrace, successfulOrdinaryTransaction, decimalToAtomic, verifyNativeGramTrace };
