@@ -917,7 +917,7 @@ function createUniqueDepositPaymentAmount(network, asset, walletAddress, request
   // TON and Solana use a per-request memo; only networks without memo receive a random amount suffix.
   if (network === 'TON' || network === 'SOL') return atomicToDecimal(baseAtomic, decimals);
   // Keep the random increment below 0.001 units while using the asset's exact atomic precision.
-  const randomUpperExclusive = decimals <= 6 ? 1000 : decimals <= 9 ? 1_000_000 : 1_000_000_000_000_000;
+  const randomUpperExclusive = decimals <= 6 ? 1000 : decimals <= 9 ? 1_000_000 : 250_000_000_000_000;
   for (let attempt = 0; attempt < 64; attempt++) {
     const increment = BigInt(crypto.randomInt(1, randomUpperExclusive));
     const paymentAmount = atomicToDecimal(baseAtomic + increment, decimals);
@@ -1240,11 +1240,12 @@ async function routeApi(req, res, url) {
     catch (error) { return sendJson(res, error.status || 400, { error: error.message || 'Не удалось рассчитать сумму к оплате' }); }
     const id = 'DEP-' + crypto.randomBytes(10).toString('hex').toUpperCase();
     const memo = ['TON','SOL'].includes(network) ? 'BM-' + crypto.randomBytes(9).toString('hex').toUpperCase() : null;
+    const requestedAmount = memo ? paymentAmount : amount;
     const createdAt = Date.now();
     db.prepare(`INSERT INTO deposit_requests(id,user_id,network,asset,wallet_address,amount,payment_amount,memo,status,created_at)
-      VALUES(?,?,?,?,?,?,?,?,'awaiting_payment',?)`).run(id, user.id, network, asset, wallet.address, amount, paymentAmount, memo, createdAt);
+      VALUES(?,?,?,?,?,?,?,?,'awaiting_payment',?)`).run(id, user.id, network, asset, wallet.address, requestedAmount, paymentAmount, memo, createdAt);
     logSecurityEvent(req, user.id, 'deposit_request_created', { depositId: id, network, asset });
-    return sendJson(res, 201, { deposit: { id, network, asset, address: wallet.address, amount, paymentAmount, memo, status: 'awaiting_payment', createdAt },
+    return sendJson(res, 201, { deposit: { id, network, asset, address: wallet.address, amount: requestedAmount, paymentAmount, memo, status: 'awaiting_payment', createdAt },
       verification: 'Транзакция не проверена. Баланс не пополнен.' });
   }
   const depositTxMatch = pathname.match(new RegExp('^/api/deposits/([A-Za-z0-9-]+)/transaction$'));
